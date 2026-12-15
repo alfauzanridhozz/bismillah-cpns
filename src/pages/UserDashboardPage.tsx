@@ -30,6 +30,7 @@ import {
   YAxis,
 } from 'recharts';
 import { ActivityHeatmap } from '../components/ActivityHeatmap';
+import { DemoNoticeBar } from '../components/DemoNoticeBar';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -44,6 +45,7 @@ import {
   type EnrichedDailyStat,
   type TryOutSummaryItem,
 } from '../utils/analytics';
+import { useBackendHealth } from '../utils/backendStatus';
 import {
   calculateDaysUntilExam,
   CPNS_PASSING_GRADES,
@@ -52,6 +54,7 @@ import {
   getJakartaDateKey,
   getJakartaGreeting,
 } from '../utils/cpnsRules';
+import { loadDemoSnapshot, resetDemoSnapshot } from '../utils/demoStore';
 
 interface RecentActivityRow {
   id: string;
@@ -71,23 +74,33 @@ function formatStudyDuration(totalSec: number): string {
   return `${remMins} menit`;
 }
 
-export function UserDashboardPage() {
+export function UserDashboardPage({ forceDemo = false }: { forceDemo?: boolean }) {
   const { firebaseUser, profile, platformSettings } = useAuth();
-  const [dailyStats, setDailyStats] = useState<EnrichedDailyStat[]>([]);
-  const [tryOuts, setTryOuts] = useState<TryOutSummaryItem[]>([]);
-  const [recentActivities, setRecentActivities] = useState<RecentActivityRow[]>([]);
-  const [mistakesCount, setMistakesCount] = useState(0);
-  const [dueSrCount, setDueSrCount] = useState(0);
-  const [bookmarksCount, setBookmarksCount] = useState(0);
-  const [plansCount, setPlansCount] = useState(0);
+  const backendHealth = useBackendHealth();
+  const [manualDemoMode, setManualDemoMode] = useState<boolean | null>(forceDemo ? true : null);
+  const [liveDailyStats, setLiveDailyStats] = useState<EnrichedDailyStat[]>([]);
+  const [liveTryOuts, setLiveTryOuts] = useState<TryOutSummaryItem[]>([]);
+  const [liveRecentActivities, setLiveRecentActivities] = useState<RecentActivityRow[]>([]);
+  const [liveMistakesCount, setLiveMistakesCount] = useState(0);
+  const [liveDueSrCount, setLiveDueSrCount] = useState(0);
+  const [liveBookmarksCount, setLiveBookmarksCount] = useState(0);
+  const [livePlansCount, setLivePlansCount] = useState(0);
+  const [demoSnapshot, setDemoSnapshot] = useState(() => loadDemoSnapshot());
   const [chartTab, setChartTab] = useState<'trend' | 'target'>('trend');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!forceDemo);
 
   const todayKey = getJakartaDateKey(new Date());
 
   useEffect(() => {
-    const uid = firebaseUser?.uid;
-    if (!uid) return;
+    setDemoSnapshot(loadDemoSnapshot());
+  }, []);
+
+  useEffect(() => {
+    if (forceDemo || !firebaseUser) {
+      setLoading(false);
+      return;
+    }
+    const uid = firebaseUser.uid;
     let active = true;
 
     async function loadDashboard() {
@@ -233,13 +246,13 @@ export function UserDashboardPage() {
           .sort((a, b) => b.createdAtSec - a.createdAtSec)
           .slice(0, 8);
 
-        setTryOuts(mappedTO);
-        setDailyStats(mappedDaily);
-        setMistakesCount(activeMistakes.length);
-        setDueSrCount(srDueMistakes.length + srDueBookmarks.length);
-        setBookmarksCount(bookmarksSnap.size);
-        setPlansCount(plansSnap.docs.filter((d) => d.data().status !== 'selesai').length);
-        setRecentActivities(activityList);
+        setLiveTryOuts(mappedTO);
+        setLiveDailyStats(mappedDaily);
+        setLiveMistakesCount(activeMistakes.length);
+        setLiveDueSrCount(srDueMistakes.length + srDueBookmarks.length);
+        setLiveBookmarksCount(bookmarksSnap.size);
+        setLivePlansCount(plansSnap.docs.filter((d) => d.data().status !== 'selesai').length);
+        setLiveRecentActivities(activityList);
       } catch (err) {
         handleFirestoreError(err, OperationType.LIST, 'user_dashboard');
       } finally {
@@ -251,7 +264,39 @@ export function UserDashboardPage() {
     return () => {
       active = false;
     };
-  }, [firebaseUser?.uid, todayKey]);
+  }, [firebaseUser, forceDemo, todayKey]);
+
+  const isDemoActive = useMemo(() => {
+    if (forceDemo || !firebaseUser) return true;
+    if (manualDemoMode !== null) return manualDemoMode;
+    if (
+      !loading &&
+      liveDailyStats.length === 0 &&
+      liveTryOuts.length === 0 &&
+      backendHealth.checked &&
+      !backendHealth.adminSdkConfigured
+    ) {
+      return true;
+    }
+    return false;
+  }, [
+    backendHealth.adminSdkConfigured,
+    backendHealth.checked,
+    firebaseUser,
+    forceDemo,
+    liveDailyStats.length,
+    liveTryOuts.length,
+    loading,
+    manualDemoMode,
+  ]);
+
+  const dailyStats = isDemoActive ? demoSnapshot.dailyStats : liveDailyStats;
+  const tryOuts = isDemoActive ? demoSnapshot.tryOuts : liveTryOuts;
+  const recentActivities = isDemoActive ? demoSnapshot.recentActivities : liveRecentActivities;
+  const mistakesCount = isDemoActive ? demoSnapshot.mistakesCount : liveMistakesCount;
+  const dueSrCount = isDemoActive ? demoSnapshot.dueSrCount : liveDueSrCount;
+  const bookmarksCount = isDemoActive ? demoSnapshot.bookmarksCount : liveBookmarksCount;
+  const plansCount = isDemoActive ? demoSnapshot.plansCount : livePlansCount;
 
   const greeting = getJakartaGreeting();
   const daysLeft = profile ? calculateDaysUntilExam(profile.tanggalUjian) : null;
@@ -399,6 +444,24 @@ export function UserDashboardPage() {
 
   return (
     <div className="space-y-6">
+      {(isDemoActive || (firebaseUser && !backendHealth.adminSdkConfigured)) && (
+        <DemoNoticeBar
+          title={isDemoActive ? 'Mode Demo · Dashboard Belajar' : 'Data Akun Firebase'}
+          description={
+            isDemoActive
+              ? 'Menampilkan progres belajar, heatmap, dan grafik Try Out contoh (Demo) karena Firebase Admin SDK ditunda atau akun belum memiliki riwayat latihan.'
+              : 'Menampilkan data progres aktual akun Anda dari Firestore.'
+          }
+          canSwitchToLive={Boolean(firebaseUser && !forceDemo)}
+          isDemoActive={isDemoActive}
+          onToggleDemo={(val) => {
+            setManualDemoMode(val);
+            if (val) setDemoSnapshot(loadDemoSnapshot());
+          }}
+          onResetDemo={() => setDemoSnapshot(resetDemoSnapshot())}
+        />
+      )}
+
       {platformSettings.pengumuman && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl px-4 py-3 text-xs sm:text-sm text-amber-900 dark:text-amber-200 flex items-center gap-2.5">
           <AlertTriangle className="w-4 h-4 text-[#F59E0B] shrink-0" />
@@ -410,11 +473,13 @@ export function UserDashboardPage() {
       <section className="bg-[#16365C] text-white rounded-2xl p-6 sm:p-7 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
         <div className="space-y-3">
           <div className="text-xs text-blue-200 font-medium">
-            {greeting}, {profile?.nama || 'Pejuang CPNS'} · Tahun Seleksi{' '}
+            {greeting}, {profile?.nama || (isDemoActive ? 'Peserta Demo BPS' : 'Pejuang CPNS')} · Tahun Seleksi{' '}
             <span className="font-mono-tabular">{platformSettings.tahunSeleksi}</span>
+            {isDemoActive ? ' · Mode Demo' : ''}
           </div>
           <h2 className="text-xl sm:text-2xl font-bold tracking-tight">
-            {profile?.jabatan || 'Formasi CPNS'} — {profile?.targetInstansi || 'Instansi Tujuan'}
+            {profile?.jabatan || (isDemoActive ? 'Statistisi Ahli Pertama' : 'Formasi CPNS')} —{' '}
+            {profile?.targetInstansi || (isDemoActive ? 'Badan Pusat Statistik (BPS)' : 'Instansi Tujuan')}
           </h2>
           <p className="text-xs sm:text-sm text-blue-100">
             Target SKD:{' '}
@@ -425,14 +490,14 @@ export function UserDashboardPage() {
           </p>
           <div className="flex flex-wrap gap-2.5 pt-1">
             <Link
-              to="/latihan-harian"
+              to={forceDemo ? '/demo/latihan-harian' : '/latihan-harian'}
               className="px-4 py-2.5 rounded-lg bg-[#2563EB] hover:bg-blue-500 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
             >
               <BookOpenCheck className="w-4 h-4" />
               <span>Mulai Latihan</span>
             </Link>
             <Link
-              to="/try-out"
+              to={forceDemo ? '/demo/try-out' : '/try-out'}
               className="px-4 py-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-white border border-white/20 text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors"
             >
               <Timer className="w-4 h-4" />
@@ -743,7 +808,10 @@ export function UserDashboardPage() {
                 Diurutkan dari topik dengan tingkat kesalahan tertinggi
               </p>
             </div>
-            <Link to="/statistik" className="text-xs font-semibold text-[#2563EB] hover:underline">
+            <Link
+              to={forceDemo ? '/demo/statistik' : '/statistik'}
+              className="text-xs font-semibold text-[#2563EB] hover:underline"
+            >
               Lihat Statistik
             </Link>
           </div>
@@ -826,7 +894,15 @@ export function UserDashboardPage() {
                   <p className="text-xs text-slate-500 dark:text-slate-400">{rec.description}</p>
                 </div>
                 <Link
-                  to={rec.actionRoute}
+                  to={
+                    forceDemo
+                      ? rec.actionRoute === '/try-out'
+                        ? '/demo/try-out'
+                        : rec.actionRoute === '/statistik'
+                          ? '/demo/statistik'
+                          : '/demo/latihan-harian'
+                      : rec.actionRoute
+                  }
                   className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-[#2563EB] hover:text-white text-xs font-semibold inline-flex items-center gap-1 shrink-0 transition-colors self-start sm:self-center"
                 >
                   <span>{rec.actionLabel}</span>
@@ -845,11 +921,14 @@ export function UserDashboardPage() {
             <div className="flex items-center gap-2">
               <History className="w-4 h-4 text-[#16365C] dark:text-blue-400" />
               <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Riwayat Aktivitas Terbaru
+                Riwayat Aktivitas Terbaru{isDemoActive ? ' (Demo)' : ''}
               </h3>
             </div>
-            <Link to="/riwayat" className="text-xs font-semibold text-[#2563EB] hover:underline">
-              Semua Riwayat
+            <Link
+              to={forceDemo ? '/demo/statistik' : '/riwayat'}
+              className="text-xs font-semibold text-[#2563EB] hover:underline"
+            >
+              {forceDemo ? 'Statistik Detail' : 'Semua Riwayat'}
             </Link>
           </div>
 
@@ -870,7 +949,13 @@ export function UserDashboardPage() {
                     </div>
                   </div>
                   <Link
-                    to={act.route}
+                    to={
+                      forceDemo
+                        ? act.kind === 'Try Out'
+                          ? '/demo/try-out'
+                          : '/demo/latihan-harian'
+                        : act.route
+                    }
                     className="text-xs font-semibold text-[#2563EB] hover:underline shrink-0"
                   >
                     Buka
@@ -882,46 +967,50 @@ export function UserDashboardPage() {
         </div>
 
         <div className="lg:col-span-4 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">
-          <h3 className="text-base font-bold text-slate-900 dark:text-white">Ringkasan Fitur Pendukung</h3>
+          <h3 className="text-base font-bold text-slate-900 dark:text-white">
+            {forceDemo ? 'Pintasan Menu Demo' : 'Ringkasan Fitur Pendukung'}
+          </h3>
           <Link
-            to="/bank-kesalahan"
+            to={forceDemo ? '/demo/latihan-harian' : '/bank-kesalahan'}
             className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#2563EB] transition-colors"
           >
             <span className="flex items-center gap-2 text-xs font-semibold">
               <AlertTriangle className="w-4 h-4 text-[#F59E0B]" />
-              Bank Kesalahan &amp; SR
+              {forceDemo ? 'Latihan Soal & Review' : 'Bank Kesalahan & SR'}
             </span>
             <span className="text-xs font-mono-tabular text-slate-500">
               {mistakesCount} aktif · {dueSrCount} jatuh tempo
             </span>
           </Link>
           <Link
-            to="/bookmark"
+            to={forceDemo ? '/demo/try-out' : '/bookmark'}
             className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#2563EB] transition-colors"
           >
             <span className="flex items-center gap-2 text-xs font-semibold">
               <Bookmark className="w-4 h-4 text-[#2563EB]" />
-              Bookmark &amp; Catatan
+              {forceDemo ? 'Simulasi Try Out CAT' : 'Bookmark & Catatan'}
             </span>
-            <span className="text-xs font-mono-tabular text-slate-500">{bookmarksCount} soal</span>
+            <span className="text-xs font-mono-tabular text-slate-500">
+              {forceDemo ? `${tryOuts.length} riwayat` : `${bookmarksCount} soal`}
+            </span>
           </Link>
           <Link
-            to="/study-planner"
+            to={forceDemo ? '/demo/statistik' : '/study-planner'}
             className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#2563EB] transition-colors"
           >
             <span className="flex items-center gap-2 text-xs font-semibold">
               <CalendarClock className="w-4 h-4 text-emerald-600" />
-              Study Planner
+              {forceDemo ? 'Analisis Statistik' : 'Study Planner'}
             </span>
             <span className="text-xs font-mono-tabular text-slate-500">{plansCount} agenda</span>
           </Link>
           <Link
-            to="/leaderboard"
+            to={forceDemo ? '/demo/import-soal' : '/leaderboard'}
             className="flex items-center justify-between p-3 rounded-lg border border-slate-200 dark:border-slate-800 hover:border-[#2563EB] transition-colors"
           >
             <span className="flex items-center gap-2 text-xs font-semibold">
               <Award className="w-4 h-4 text-[#F59E0B]" />
-              Leaderboard Paket TO
+              {forceDemo ? 'Import Soal (Demo)' : 'Leaderboard Paket TO'}
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
           </Link>

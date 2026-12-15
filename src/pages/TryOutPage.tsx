@@ -20,7 +20,7 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Bar,
@@ -31,11 +31,24 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { DemoNoticeBar } from '../components/DemoNoticeBar';
 import { MathText, QuestionImagePreview } from '../components/MathText';
 import { QuestionReportModal } from '../components/QuestionReportModal';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
-import { formatJakartaDateTime } from '../utils/cpnsRules';
+import { useBackendHealth } from '../utils/backendStatus';
+import { CPNS_PASSING_GRADES, formatJakartaDateTime } from '../utils/cpnsRules';
+import {
+  DEMO_QUESTIONS,
+  DEMO_TRYOUT_PACKAGES,
+  gradeDemoTryOutAttempt,
+  type DemoTryOutDetailResult,
+} from '../utils/demoData';
+import {
+  loadDemoSnapshot,
+  recordDemoTryOutCompletion,
+  resetDemoSnapshot,
+} from '../utils/demoStore';
 import type { AnswerOption, ExamType } from '../utils/questionImport';
 
 interface TryOutPkg {
@@ -52,6 +65,7 @@ interface TryOutPkg {
   showExplanation: boolean;
   enableLeaderboard: boolean;
   composition: { category: string; count: number }[];
+  isDemo?: boolean;
 }
 
 interface ActiveAttempt {
@@ -66,6 +80,7 @@ interface ActiveAttempt {
   answers: Record<string, string>;
   flaggedIds: string[];
   currentIndex: number;
+  isDemoAttempt?: boolean;
 }
 
 interface CatQuestion {
@@ -110,6 +125,7 @@ interface TryOutResultSummary {
     passed: boolean | null;
   }[];
   wrongQuestionIds: string[];
+  isDemoResult?: boolean;
 }
 
 interface ResultDetailPayload {
@@ -143,16 +159,39 @@ function formatHms(totalSec: number): string {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-export function TryOutPage() {
+function mapDemoPackages(): TryOutPkg[] {
+  return DEMO_TRYOUT_PACKAGES.map((pkg) => ({
+    id: pkg.id,
+    judul: pkg.judul,
+    deskripsi: pkg.deskripsi,
+    examType: pkg.examType,
+    packageMode: 'fixed',
+    durasiMenit: pkg.durasiMenit,
+    jumlahSoal: pkg.jumlahSoal,
+    jadwalMulai: '',
+    jadwalSelesai: '',
+    maxAttempts: pkg.maxAttempts,
+    showExplanation: pkg.showExplanation,
+    enableLeaderboard: false,
+    composition: [],
+    isDemo: true,
+  }));
+}
+
+export function TryOutPage({ forceDemo = false }: { forceDemo?: boolean }) {
   const { firebaseUser, profile, platformSettings, getIdToken } = useAuth();
+  const backendHealth = useBackendHealth();
   const location = useLocation();
   const navigate = useNavigate();
 
-  const [packages, setPackages] = useState<TryOutPkg[]>([]);
+  const [manualDemoMode, setManualDemoMode] = useState<boolean | null>(forceDemo ? true : null);
+  const [firestorePackages, setFirestorePackages] = useState<TryOutPkg[]>([]);
   const [attemptsByPkg, setAttemptsByPkg] = useState<
     Record<string, { submitted: number; inProgressId: string | null }>
   >({});
-  const [recentResults, setRecentResults] = useState<TryOutResultSummary[]>([]);
+  const [firestoreResults, setFirestoreResults] = useState<TryOutResultSummary[]>([]);
+  const [demoResults, setDemoResults] = useState<TryOutResultSummary[]>([]);
+  const [demoDetailsMap, setDemoDetailsMap] = useState<Record<string, DemoTryOutDetailResult>>({});
   const [loading, setLoading] = useState(true);
   const [startingId, setStartingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -172,8 +211,73 @@ export function TryOutPage() {
   const autoSubmittedRef = useRef(false);
   const autosaveTimerRef = useRef<number | null>(null);
 
+  const isDemoActive = useMemo(() => {
+    if (forceDemo || !firebaseUser) return true;
+    if (manualDemoMode !== null) return manualDemoMode;
+    if (firestorePackages.length === 0) return true;
+    if (backendHealth.checked && !backendHealth.adminSdkConfigured) return true;
+    return false;
+  }, [
+    backendHealth.adminSdkConfigured,
+    backendHealth.checked,
+    firebaseUser,
+    firestorePackages.length,
+    forceDemo,
+    manualDemoMode,
+  ]);
+
+  const hydrateDemoLobby = useCallback(() => {
+    const snap = loadDemoSnapshot();
+    const mapped: TryOutResultSummary[] = snap.tryOuts.map((t) => ({
+      id: t.id,
+      packageId: t.packageId,
+      packageJudul: t.packageJudul,
+      examType: t.examType,
+      skorTWK: t.skorTWK,
+      skorTIU: t.skorTIU,
+      skorTKP: t.skorTKP,
+      skorSKB: t.skorSKB,
+      totalSkor: t.totalSkor,
+      lulusPassingGrade: t.lulusPassingGrade,
+      durasiDetik: t.durasiDetik,
+      totalSoal: t.totalSoal,
+      totalBenar: t.totalBenar,
+      totalSalah: t.totalSalah,
+      totalKosong: t.totalKosong,
+      categoryBreakdown: (t.categoryBreakdown ?? []).map((cb) => ({
+        ...cb,
+        passingGrade:
+          cb.category === 'TWK'
+            ? CPNS_PASSING_GRADES.TWK
+            : cb.category === 'TIU'
+              ? CPNS_PASSING_GRADES.TIU
+              : cb.category === 'TKP'
+                ? CPNS_PASSING_GRADES.TKP
+                : null,
+        passed:
+          cb.category === 'TWK'
+            ? cb.score >= CPNS_PASSING_GRADES.TWK
+            : cb.category === 'TIU'
+              ? cb.score >= CPNS_PASSING_GRADES.TIU
+              : cb.category === 'TKP'
+                ? cb.score >= CPNS_PASSING_GRADES.TKP
+                : null,
+      })),
+      wrongQuestionIds: snap.tryOutDetails[t.id]?.result.wrongQuestionIds ?? [],
+      isDemoResult: true,
+    }));
+    setDemoResults(mapped);
+    setDemoDetailsMap(snap.tryOutDetails ?? {});
+  }, []);
+
   const loadLobby = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (forceDemo || !firebaseUser) {
+      setLoading(true);
+      hydrateDemoLobby();
+      setLoading(false);
+      return;
+    }
+
     const uid = firebaseUser.uid;
     setLoading(true);
     setError(null);
@@ -184,7 +288,7 @@ export function TryOutPage() {
         getDocs(query(collection(db, 'tryOutResults'), where('userId', '==', uid), limit(50))),
       ]);
 
-      setPackages(
+      setFirestorePackages(
         pkgSnap.docs.map((d) => {
           const data = d.data();
           return {
@@ -229,22 +333,54 @@ export function TryOutPage() {
           createdAtSec: d.data().createdAt?.seconds ?? 0,
         }))
         .sort((a, b) => b.createdAtSec - a.createdAtSec);
-      setRecentResults(resList);
+      setFirestoreResults(resList);
+      hydrateDemoLobby();
     } catch (err) {
       setError('Gagal memuat daftar paket Try Out.');
       handleFirestoreError(err, OperationType.LIST, 'try_out_lobby');
     } finally {
       setLoading(false);
     }
-  }, [firebaseUser]);
+  }, [firebaseUser, forceDemo, hydrateDemoLobby]);
 
   useEffect(() => {
     void loadLobby();
   }, [loadLobby]);
 
+  const packages = useMemo(() => {
+    if (isDemoActive) return mapDemoPackages();
+    return firestorePackages;
+  }, [firestorePackages, isDemoActive]);
+
+  const recentResults = useMemo(() => {
+    if (isDemoActive) return demoResults;
+    return firestoreResults;
+  }, [demoResults, firestoreResults, isDemoActive]);
+
   const openResultById = useCallback(
     async (resultId: string) => {
       setError(null);
+      if (demoDetailsMap[resultId]) {
+        const d = demoDetailsMap[resultId];
+        setResultView({
+          result: { ...d.result, isDemoResult: true },
+          showExplanation: d.showExplanation,
+          items: d.items,
+        });
+        return;
+      }
+
+      const demoSummary = demoResults.find((r) => r.id === resultId);
+      if (demoSummary) {
+        setResultView({
+          result: { ...demoSummary, isDemoResult: true },
+          showExplanation: false,
+          items: [],
+        });
+        return;
+      }
+
+      if (!firebaseUser) return;
       try {
         const token = await getIdToken();
         const resp = await fetch(`/api/tryout/result/${encodeURIComponent(resultId)}`, {
@@ -261,7 +397,7 @@ export function TryOutPage() {
         setError(err instanceof Error ? err.message : 'Gagal membuka hasil Try Out.');
       }
     },
-    [getIdToken]
+    [demoDetailsMap, demoResults, firebaseUser, getIdToken]
   );
 
   // Support opening result directly from Riwayat navigation state
@@ -277,6 +413,51 @@ export function TryOutPage() {
     setStartingId(packageId);
     setError(null);
     autoSubmittedRef.current = false;
+
+    const demoPkg = DEMO_TRYOUT_PACKAGES.find((p) => p.id === packageId);
+    if (demoPkg) {
+      const nowMs = Date.now();
+      const qMap = new Map(DEMO_QUESTIONS.map((q) => [q.questionId, q]));
+      const qs: CatQuestion[] = demoPkg.questionIds
+        .map((id) => qMap.get(id))
+        .filter((q): q is NonNullable<typeof q> => Boolean(q))
+        .map((q) => ({
+          questionId: q.questionId,
+          examType: q.examType,
+          category: q.category,
+          topic: q.topic,
+          questionText: q.questionText,
+          questionImage: q.questionImage,
+          optionA: q.optionA,
+          optionB: q.optionB,
+          optionC: q.optionC,
+          optionD: q.optionD,
+          optionE: q.optionE,
+        }));
+
+      const attempt: ActiveAttempt = {
+        id: `demo_to_att_${Date.now().toString(36)}`,
+        packageId: demoPkg.id,
+        packageJudul: demoPkg.judul,
+        examType: demoPkg.examType,
+        durasiMenit: demoPkg.durasiMenit,
+        startedAtMs: nowMs,
+        serverDeadlineMs: nowMs + demoPkg.durasiMenit * 60_000,
+        questionIds: qs.map((q) => q.questionId),
+        answers: {},
+        flaggedIds: [],
+        currentIndex: 0,
+        isDemoAttempt: true,
+      };
+      setClockOffsetMs(0);
+      setRemainingSec(demoPkg.durasiMenit * 60);
+      setActiveAttempt(attempt);
+      setCatQuestions(qs);
+      setResultView(null);
+      setStartingId(null);
+      return;
+    }
+
     try {
       const token = await getIdToken();
       const resp = await fetch('/api/tryout/start', {
@@ -320,7 +501,7 @@ export function TryOutPage() {
 
   const persistAttemptState = useCallback(
     (nextAnswers: Record<string, string>, nextFlags: string[], nextIdx: number) => {
-      if (!activeAttempt) return;
+      if (!activeAttempt || activeAttempt.isDemoAttempt || !firebaseUser) return;
       if (autosaveTimerRef.current) {
         window.clearTimeout(autosaveTimerRef.current);
       }
@@ -333,7 +514,7 @@ export function TryOutPage() {
         }).catch(() => undefined);
       }, 250);
     },
-    [activeAttempt]
+    [activeAttempt, firebaseUser]
   );
 
   const handleSubmitTryOut = useCallback(async () => {
@@ -341,7 +522,35 @@ export function TryOutPage() {
     setSubmitting(true);
     setConfirmFinishOpen(false);
     setError(null);
+
     try {
+      if (activeAttempt.isDemoAttempt) {
+        const demoPkg =
+          DEMO_TRYOUT_PACKAGES.find((p) => p.id === activeAttempt.packageId) ??
+          DEMO_TRYOUT_PACKAGES[0];
+        const durasiDetik = Math.max(
+          1,
+          Math.floor((Date.now() - activeAttempt.startedAtMs) / 1000)
+        );
+        const resultId = `demo_to_res_${Date.now().toString(36)}`;
+        const detail = gradeDemoTryOutAttempt({
+          resultId,
+          pkg: demoPkg,
+          answers: activeAttempt.answers,
+          durasiDetik,
+        });
+        recordDemoTryOutCompletion(detail);
+        hydrateDemoLobby();
+        setActiveAttempt(null);
+        setCatQuestions([]);
+        setResultView({
+          result: { ...detail.result, isDemoResult: true },
+          showExplanation: detail.showExplanation,
+          items: detail.items,
+        });
+        return;
+      }
+
       const token = await getIdToken();
       const resp = await fetch('/api/tryout/submit', {
         method: 'POST',
@@ -370,9 +579,9 @@ export function TryOutPage() {
     } finally {
       setSubmitting(false);
     }
-  }, [activeAttempt, getIdToken, loadLobby, openResultById, submitting]);
+  }, [activeAttempt, getIdToken, hydrateDemoLobby, loadLobby, openResultById, submitting]);
 
-  // Server-deadline CAT Countdown (no pause, auto-submit on expiry)
+  // Countdown CAT (no pause, auto-submit on expiry)
   useEffect(() => {
     if (!activeAttempt) return;
     const timer = window.setInterval(() => {
@@ -397,23 +606,31 @@ export function TryOutPage() {
       Skor: c.score,
       Target:
         c.category === 'TWK'
-          ? profile?.targetSkorTWK ?? platformSettings.passingGradeTWK
+          ? profile?.targetSkorTWK ?? c.passingGrade ?? platformSettings.passingGradeTWK
           : c.category === 'TIU'
-            ? profile?.targetSkorTIU ?? platformSettings.passingGradeTIU
+            ? profile?.targetSkorTIU ?? c.passingGrade ?? platformSettings.passingGradeTIU
             : c.category === 'TKP'
-              ? profile?.targetSkorTKP ?? platformSettings.passingGradeTKP
+              ? profile?.targetSkorTKP ?? c.passingGrade ?? platformSettings.passingGradeTKP
               : c.maxScore,
     }));
 
     return (
       <div className="space-y-6">
+        {result.isDemoResult && (
+          <DemoNoticeBar
+            title="Hasil Try Out Demo"
+            description="Penilaian Try Out ini dihitung secara lokal menggunakan paket contoh (Demo) dan telah tercatat di Dashboard & Statistik Demo Anda."
+            isDemoActive
+          />
+        )}
+
         <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div className="space-y-1">
               <button
                 type="button"
                 onClick={() => setResultView(null)}
-                className="text-xs font-semibold text-[#2563EB] inline-flex items-center gap-1"
+                className="text-xs font-semibold text-[#2563EB] inline-flex items-center gap-1 hover:underline"
               >
                 <ArrowLeft className="w-3.5 h-3.5" /> Kembali ke Daftar Try Out
               </button>
@@ -422,22 +639,29 @@ export function TryOutPage() {
               </h2>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              {result.lulusPassingGrade ? (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                  <CheckCircle2 className="w-4 h-4" /> Memenuhi Ambang Batas
+            <div className="flex flex-wrap items-center gap-3">
+              <span
+                className={`inline-flex items-center gap-1.5 text-xs font-bold ${
+                  result.lulusPassingGrade
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-[#F59E0B]'
+                }`}
+              >
+                {result.lulusPassingGrade ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <XCircle className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {result.lulusPassingGrade ? 'Memenuhi Ambang Batas' : 'Belum Memenuhi Ambang Batas'}
                 </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                  <XCircle className="w-4 h-4" /> Belum Memenuhi Ambang Batas
-                </span>
-              )}
+              </span>
 
               {result.wrongQuestionIds.length > 0 && (
                 <button
                   type="button"
                   onClick={() =>
-                    navigate('/latihan-harian', {
+                    navigate(forceDemo ? '/demo/latihan-harian' : '/latihan-harian', {
                       state: {
                         retryQuestionIds: result.wrongQuestionIds,
                         retryTitle: `Latihan Ulang Soal Salah (${result.packageJudul})`,
@@ -502,15 +726,15 @@ export function TryOutPage() {
                     key={c.category}
                     className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 space-y-1.5"
                   >
-                    <div className="flex items-center justify-between text-xs">
+                    <div className="flex items-center justify-between text-xs gap-2">
                       <span className="font-bold text-sm">{c.category}</span>
                       <span className="font-mono-tabular font-bold">
                         {c.score} / {c.maxScore}
                         {c.passingGrade !== null && ` (PG ${c.passingGrade})`}
-                        {userTarget ? ` · Target Anda ${userTarget}` : ''}
+                        {userTarget ? ` · Target ${userTarget}` : ''}
                       </span>
                     </div>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[11px] text-slate-500 font-mono-tabular">
                       Benar {c.correctCount} · Salah {c.wrongCount} · Kosong {c.blankCount} dari{' '}
                       {c.totalQuestions} soal
                     </div>
@@ -521,7 +745,7 @@ export function TryOutPage() {
           </div>
 
           <div className="lg:col-span-6 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6">
-            <h3 className="text-sm font-bold mb-4">Perbandingan Skor &amp; Target Pribadi</h3>
+            <h3 className="text-sm font-bold mb-4">Perbandingan Skor &amp; Target</h3>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData} margin={{ top: 8, right: 16, left: -12, bottom: 0 }}>
@@ -540,7 +764,13 @@ export function TryOutPage() {
         {/* Pembahasan (hanya jika diizinkan paket) */}
         <section className="space-y-4">
           <h3 className="text-base font-bold">Pembahasan Soal</h3>
-          {!showExplanation ? (
+          {items.length === 0 ? (
+            <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-xs text-slate-500">
+              {showExplanation
+                ? 'Rincian per butir soal tersedia setelah Anda menyelesaikan simulasi Try Out baru pada sesi ini.'
+                : 'Pembahasan per butir soal tidak ditampilkan untuk ringkasan riwayat ini.'}
+            </div>
+          ) : !showExplanation ? (
             <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-xs text-slate-500">
               Admin menonaktifkan tampilan kunci jawaban &amp; pembahasan untuk paket Try Out ini.
             </div>
@@ -551,22 +781,29 @@ export function TryOutPage() {
                 className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="font-semibold">
+                  <div className="font-semibold text-slate-800 dark:text-slate-100">
                     <span className="font-mono-tabular">No. {it.number}</span> · {it.category}
                     {it.topic ? ` (${it.topic})` : ''}
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full font-semibold ${
+                    className={`inline-flex items-center gap-1.5 font-semibold font-mono-tabular ${
                       it.isCorrect
-                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                        : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-700 dark:text-red-400'
                     }`}
                   >
-                    Jawaban Anda: {it.selectedAnswer || '-'} · Kunci: {it.correctAnswer} (Poin{' '}
-                    {it.scoreEarned})
+                    {it.isCorrect ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <XCircle className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>
+                      Jawaban: {it.selectedAnswer || '-'} · Kunci: {it.correctAnswer} · Poin{' '}
+                      {it.scoreEarned}
+                    </span>
                   </span>
                 </div>
-                <div className="text-sm">
+                <div className="text-sm leading-relaxed">
                   <MathText text={it.questionText} />
                   <QuestionImagePreview url={it.questionImage} />
                 </div>
@@ -594,13 +831,15 @@ export function TryOutPage() {
     const selectedOpt = activeAttempt.answers[q.questionId] ?? '';
     const isFlagged = activeAttempt.flaggedIds.includes(q.questionId);
     const answeredCount = Object.keys(activeAttempt.answers).length;
-    const isUrgent = remainingSec <= 300;
+    const isUrgent = remainingSec <= 180;
 
     return (
       <div className="space-y-4">
         <div className="bg-[#16365C] text-white rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs text-blue-200">Simulasi CAT Berjalan (Tanpa Jeda)</div>
+            <div className="text-xs text-blue-200">
+              Simulasi CAT Berjalan (Tanpa Jeda){activeAttempt.isDemoAttempt ? ' · Mode Demo' : ''}
+            </div>
             <div className="text-sm font-bold">{activeAttempt.packageJudul}</div>
           </div>
 
@@ -639,9 +878,17 @@ export function TryOutPage() {
                 <span className="px-2.5 py-1 rounded bg-[#16365C] text-white font-bold font-mono-tabular">
                   Soal {activeAttempt.currentIndex + 1} / {catQuestions.length}
                 </span>
-                <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#2563EB] dark:text-blue-300 font-semibold">
+                <span className="font-semibold text-[#2563EB] dark:text-blue-400">
                   {q.category}
                 </span>
+                {q.topic && (
+                  <>
+                    <span className="text-slate-400" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="text-slate-500">{q.topic}</span>
+                  </>
+                )}
               </div>
 
               <div className="flex items-center gap-2">
@@ -667,14 +914,17 @@ export function TryOutPage() {
                 >
                   <Flag className="w-3.5 h-3.5" /> Ragu-ragu
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setReportQId(q.questionId)}
-                  title="Laporkan Soal"
-                  className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
-                >
-                  <AlertTriangle className="w-4 h-4 text-[#F59E0B]" />
-                </button>
+                {firebaseUser && !activeAttempt.isDemoAttempt && (
+                  <button
+                    type="button"
+                    onClick={() => setReportQId(q.questionId)}
+                    title="Laporkan Soal"
+                    aria-label="Laporkan Soal"
+                    className="p-1.5 rounded-lg border border-slate-300 dark:border-slate-700"
+                  >
+                    <AlertTriangle className="w-4 h-4 text-[#F59E0B]" />
+                  </button>
+                )}
               </div>
             </div>
 
@@ -792,7 +1042,16 @@ export function TryOutPage() {
             </div>
 
             <div className="text-[11px] text-slate-500 space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <div>Jawaban otomatis tersimpan dan dapat dilanjutkan jika browser termuat ulang.</div>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded bg-emerald-600 inline-block" /> Terjawab
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded bg-amber-400 inline-block" /> Ragu-ragu
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="w-3 h-3 rounded bg-slate-200 dark:bg-slate-800 inline-block" />{' '}
+                Belum dijawab
+              </div>
             </div>
           </aside>
         </div>
@@ -806,8 +1065,8 @@ export function TryOutPage() {
                 <strong className="font-mono-tabular">
                   {answeredCount} dari {catQuestions.length}
                 </strong>{' '}
-                soal. Setelah dikumpulkan, skor akan dihitung di server dan sesi ini tidak dapat
-                diubah kembali.
+                soal. Setelah dikumpulkan, skor langsung dihitung dan sesi ini tidak dapat diubah
+                kembali.
               </p>
               <div className="flex justify-end gap-2">
                 <button
@@ -842,22 +1101,40 @@ export function TryOutPage() {
   // =====================================
   return (
     <div className="space-y-6">
+      {(isDemoActive || (firebaseUser && !backendHealth.adminSdkConfigured)) && (
+        <DemoNoticeBar
+          title={isDemoActive ? 'Mode Demo · Simulasi CAT' : 'Paket Try Out Firebase'}
+          description={
+            isDemoActive
+              ? 'Menampilkan paket simulasi Try Out CAT contoh (Demo) dengan penilaian lokal agar alur ujian, timer, grafik target, dan pembahasan tetap dapat diuji sebelum Admin SDK dikonfigurasi.'
+              : 'Menggunakan paket Try Out terbit di Firestore.'
+          }
+          canSwitchToLive={Boolean(firebaseUser && !forceDemo && firestorePackages.length > 0)}
+          isDemoActive={isDemoActive}
+          onToggleDemo={(val) => setManualDemoMode(val)}
+          onResetDemo={() => {
+            resetDemoSnapshot();
+            hydrateDemoLobby();
+          }}
+        />
+      )}
+
       <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex items-center gap-3">
         <div className="w-10 h-10 rounded-lg bg-[#16365C] text-white flex items-center justify-center shrink-0">
           <Timer className="w-5 h-5" />
         </div>
         <div>
           <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-            Simulasi Try Out CAT CPNS
+            Simulasi Try Out CAT CPNS{isDemoActive ? ' (Demo)' : ''}
           </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Countdown sinkron waktu server, autosave progres, dan penilaian resmi di backend.
+            Countdown waktu ujian tanpa jeda, navigasi nomor CAT, dan analisis passing grade subtes.
           </p>
         </div>
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
           {error}
         </div>
       )}
@@ -876,8 +1153,11 @@ export function TryOutPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {packages.map((pkg) => {
-            const info = attemptsByPkg[pkg.id] ?? { submitted: 0, inProgressId: null };
-            const limitReached = pkg.maxAttempts > 0 && info.submitted >= pkg.maxAttempts && !info.inProgressId;
+            const info = pkg.isDemo
+              ? { submitted: 0, inProgressId: null }
+              : attemptsByPkg[pkg.id] ?? { submitted: 0, inProgressId: null };
+            const limitReached =
+              !pkg.isDemo && pkg.maxAttempts > 0 && info.submitted >= pkg.maxAttempts && !info.inProgressId;
 
             return (
               <div
@@ -885,11 +1165,12 @@ export function TryOutPage() {
                 className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4"
               >
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-2 py-0.5 text-[10px] font-bold rounded bg-[#16365C] text-white">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-bold text-[#16365C] dark:text-blue-300">
                       {pkg.examType}
+                      {pkg.isDemo ? ' · Data Contoh (Demo)' : ''}
                     </span>
-                    <span className="text-xs font-mono-tabular text-slate-500">
+                    <span className="font-mono-tabular text-slate-500">
                       Percobaan: {info.submitted}/{pkg.maxAttempts === 0 ? '∞' : pkg.maxAttempts}
                     </span>
                   </div>
@@ -939,7 +1220,9 @@ export function TryOutPage() {
 
       {recentResults.length > 0 && (
         <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-3">
-          <h3 className="text-sm font-bold">Riwayat Hasil Try Out Anda</h3>
+          <h3 className="text-sm font-bold">
+            Riwayat Hasil Try Out{isDemoActive ? ' (Demo)' : ' Anda'}
+          </h3>
           <div className="divide-y divide-slate-200 dark:divide-slate-800 text-xs">
             {recentResults.slice(0, 10).map((res) => (
               <div key={res.id} className="py-3 flex items-center justify-between gap-3">
@@ -955,7 +1238,7 @@ export function TryOutPage() {
                 <button
                   type="button"
                   onClick={() => void openResultById(res.id)}
-                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold"
+                  className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800"
                 >
                   Lihat Analisis
                 </button>

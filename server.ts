@@ -19,12 +19,17 @@ import {
 } from './serverFirestoreRest.ts';
 import { registerLearningRoutes } from './serverRoutes.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const serverFilename =
+  typeof __filename === 'string'
+    ? __filename
+    : import.meta.url
+      ? fileURLToPath(import.meta.url)
+      : path.resolve(process.cwd(), 'server.ts');
+const serverDirname = typeof __dirname === 'string' ? __dirname : path.dirname(serverFilename);
 
 const firebaseConfig = resolveServerFirebaseConfig(
   process.env,
-  path.resolve(__dirname, 'firebase-applet-config.json')
+  path.resolve(serverDirname, 'firebase-applet-config.json')
 );
 const BOOTSTRAPPED_SUPER_ADMIN_EMAIL = 'alfauzanridhozz@gmail.com';
 
@@ -603,14 +608,15 @@ async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
 
   if (!isProd) {
-    const { createServer: createViteServer } = await import('vite');
+    const vitePkg: string = 'vite';
+    const { createServer: createViteServer } = (await import(vitePkg)) as typeof import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = path.resolve(serverDirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api')) return next();
@@ -627,7 +633,7 @@ async function startServer() {
 const isMainModule =
   !process.env.VERCEL &&
   Boolean(process.argv[1]) &&
-  path.resolve(process.argv[1]) === path.resolve(__filename);
+  path.resolve(process.argv[1]) === path.resolve(serverFilename);
 if (isMainModule) {
   startServer().catch((err) => {
     console.error('Failed to start server:', err);

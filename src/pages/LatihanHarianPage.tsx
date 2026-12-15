@@ -28,12 +28,24 @@ import {
 } from 'firebase/firestore';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { DemoNoticeBar } from '../components/DemoNoticeBar';
 import { MathText, QuestionImagePreview } from '../components/MathText';
 import { QuestionReportModal } from '../components/QuestionReportModal';
 import { useAuth } from '../contexts/AuthContext';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { isSpacedRepetitionDue } from '../utils/analytics';
+import { useBackendHealth } from '../utils/backendStatus';
 import { getJakartaDateKey } from '../utils/cpnsRules';
+import {
+  DEMO_QUESTIONS,
+  gradeDemoPracticeAnswer,
+  gradeDemoPracticeSession,
+} from '../utils/demoData';
+import {
+  loadDemoSnapshot,
+  recordDemoPracticeCompletion,
+  resetDemoSnapshot,
+} from '../utils/demoStore';
 import type { AnswerOption, DifficultyLevel, ExamType } from '../utils/questionImport';
 import { allocateDailyQuestions } from '../utils/studyDistribution';
 
@@ -54,6 +66,7 @@ interface PracticeQuestion {
   optionD: string;
   optionE: string;
   usageType: string;
+  isDemo?: boolean;
 }
 
 interface PracticeSessionDoc {
@@ -71,6 +84,7 @@ interface PracticeSessionDoc {
   flaggedIds: string[];
   currentIndex: number;
   dateKey: string;
+  isDemoSession?: boolean;
 }
 
 interface ImmediateFeedback {
@@ -86,6 +100,7 @@ interface ImmediateFeedback {
 }
 
 interface CompletedSummary {
+  isDemoResult?: boolean;
   summary: {
     sessionId: string;
     title: string;
@@ -125,8 +140,29 @@ function formatTimerClock(totalSec: number): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-export function LatihanHarianPage() {
+function mapDemoQuestionsToPool(): PracticeQuestion[] {
+  return DEMO_QUESTIONS.map((q) => ({
+    questionId: q.questionId,
+    examType: q.examType,
+    category: q.category,
+    topic: q.topic,
+    subtopic: q.subtopic,
+    difficulty: q.difficulty,
+    questionText: q.questionText,
+    questionImage: q.questionImage,
+    optionA: q.optionA,
+    optionB: q.optionB,
+    optionC: q.optionC,
+    optionD: q.optionD,
+    optionE: q.optionE,
+    usageType: q.usageType,
+    isDemo: true,
+  }));
+}
+
+export function LatihanHarianPage({ forceDemo = false }: { forceDemo?: boolean }) {
   const { firebaseUser, profile, getIdToken } = useAuth();
+  const backendHealth = useBackendHealth();
   const location = useLocation();
   const navigate = useNavigate();
 
@@ -136,14 +172,17 @@ export function LatihanHarianPage() {
   const [topicFilter, setTopicFilter] = useState('ALL');
   const [difficultyFilter, setDifficultyFilter] = useState<'ALL' | DifficultyLevel>('ALL');
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all');
-  const [questionCount, setQuestionCount] = useState<number>(profile?.targetSoalHarian ?? 20);
+  const [questionCount, setQuestionCount] = useState<number>(profile?.targetSoalHarian ?? 10);
   const [timerEnabled, setTimerEnabled] = useState(false);
-  const [timerMinutes, setTimerMinutes] = useState(20);
+  const [timerMinutes, setTimerMinutes] = useState(15);
   const [explanationMode, setExplanationMode] = useState<'immediate' | 'end'>('immediate');
+
+  // Demo mode toggle
+  const [manualDemoMode, setManualDemoMode] = useState<boolean | null>(forceDemo ? true : null);
 
   // Metadata & Pools
   const [loadingInit, setLoadingInit] = useState(true);
-  const [questionPool, setQuestionPool] = useState<PracticeQuestion[]>([]);
+  const [firestorePool, setFirestorePool] = useState<PracticeQuestion[]>([]);
   const [seenIds, setSeenIds] = useState<Set<string>>(new Set());
   const [mistakeIds, setMistakeIds] = useState<string[]>([]);
   const [bookmarkIds, setBookmarkIds] = useState<Set<string>>(new Set());
@@ -178,8 +217,56 @@ export function LatihanHarianPage() {
   const questionStartTimeRef = useRef<number>(Date.now());
   const retryHandledRef = useRef(false);
 
+  const isDemoActive = useMemo(() => {
+    if (forceDemo || !firebaseUser) return true;
+    if (manualDemoMode !== null) return manualDemoMode;
+    if (firestorePool.length === 0) return true;
+    if (backendHealth.checked && !backendHealth.adminSdkConfigured) return true;
+    return false;
+  }, [
+    backendHealth.adminSdkConfigured,
+    backendHealth.checked,
+    firebaseUser,
+    firestorePool.length,
+    forceDemo,
+    manualDemoMode,
+  ]);
+
+  const questionPool = useMemo(() => {
+    if (isDemoActive) return mapDemoQuestionsToPool();
+    return firestorePool;
+  }, [firestorePool, isDemoActive]);
+
+  const hydrateDemoStats = useCallback(() => {
+    const snap = loadDemoSnapshot();
+    const todayKey = getJakartaDateKey(new Date());
+    const today = snap.dailyStats.find((d) => d.dateKey === todayKey);
+
+    setSeenIds(new Set(snap.seenQuestionIds));
+    setMistakeIds(snap.mistakeQuestionIds);
+    setBookmarkIds(new Set(snap.bookmarkQuestionIds));
+    setDueSrIds(new Set(snap.mistakeQuestionIds.slice(0, 2)));
+    setWeakTopicsSet(new Set(['Numerik & Aljabar', 'Bahasa Indonesia', 'Probabilitas & Sampling']));
+    setPendingSession(null);
+    setTodayStats({
+      totalAttempts: today?.totalAttempts ?? 0,
+      uniqueCount: today?.uniqueQuestionIds.length ?? 0,
+      newQuestionsCount: today?.newQuestionsCount ?? 0,
+      repeatCount: today?.repeatCount ?? 0,
+      correctCount: today?.correctCount ?? 0,
+      wrongCount: today?.wrongCount ?? 0,
+      totalDurationSec: today?.totalDurationSec ?? 0,
+    });
+  }, []);
+
   const loadWorkspaceData = useCallback(async () => {
-    if (!firebaseUser) return;
+    if (forceDemo || !firebaseUser) {
+      setLoadingInit(true);
+      hydrateDemoStats();
+      setLoadingInit(false);
+      return;
+    }
+
     const uid = firebaseUser.uid;
     const todayKey = getJakartaDateKey(new Date());
     setLoadingInit(true);
@@ -235,96 +322,105 @@ export function LatihanHarianPage() {
         })
         .filter((q) => q.usageType === 'both' || q.usageType === 'practice_only');
 
-      setQuestionPool(loadedPool);
+      setFirestorePool(loadedPool);
 
-      const nextSeen = new Set<string>();
-      const topicStats = new Map<string, { total: number; wrong: number }>();
-      attSnap.docs.forEach((d) => {
-        const data = d.data();
-        const qId = String(data.questionId ?? '');
-        if (qId) nextSeen.add(qId);
-        const top = String(data.topic ?? '').trim();
-        if (top) {
-          const entry = topicStats.get(top) ?? { total: 0, wrong: 0 };
-          entry.total += 1;
-          if (!data.isCorrect) entry.wrong += 1;
-          topicStats.set(top, entry);
-        }
-      });
-      setSeenIds(nextSeen);
+      const willUseDemo =
+        manualDemoMode === true ||
+        (manualDemoMode === null &&
+          (loadedPool.length === 0 || (backendHealth.checked && !backendHealth.adminSdkConfigured)));
 
-      const weakSet = new Set<string>();
-      Array.from(topicStats.entries())
-        .filter(([, s]) => s.wrong > 0)
-        .sort((a, b) => b[1].wrong / Math.max(1, b[1].total) - a[1].wrong / Math.max(1, a[1].total))
-        .slice(0, 5)
-        .forEach(([topic]) => weakSet.add(topic));
-      setWeakTopicsSet(weakSet);
-
-      const misList: string[] = [];
-      const srDueSet = new Set<string>();
-      misSnap.docs.forEach((d) => {
-        const data = d.data();
-        const qId = String(data.questionId ?? d.id);
-        if (qId && data.status !== 'dikuasai') {
-          misList.push(qId);
-          if (
-            isSpacedRepetitionDue(
-              typeof data.nextReviewDateKey === 'string' ? data.nextReviewDateKey : undefined,
-              todayKey
-            )
-          ) {
-            srDueSet.add(qId);
-          }
-        }
-      });
-      setMistakeIds(misList);
-
-      const bmSet = new Set<string>();
-      bmSnap.docs.forEach((d) => {
-        const data = d.data();
-        const qId = String(data.questionId ?? d.id);
-        if (qId) {
-          bmSet.add(qId);
-          if (
-            isSpacedRepetitionDue(
-              typeof data.nextReviewDateKey === 'string' ? data.nextReviewDateKey : undefined,
-              todayKey
-            )
-          ) {
-            srDueSet.add(qId);
-          }
-        }
-      });
-      setBookmarkIds(bmSet);
-      setDueSrIds(srDueSet);
-
-      const openSess = sessSnap.docs
-        .map((d) => ({ id: d.id, ...(d.data() as Omit<PracticeSessionDoc, 'id'>) }))
-        .find((s) => s.status === 'in_progress' || s.status === 'paused');
-      setPendingSession(openSess ?? null);
-
-      if (dailySnap.exists()) {
-        const ds = dailySnap.data();
-        setTodayStats({
-          totalAttempts: Number(ds.totalAttempts ?? 0),
-          uniqueCount: Array.isArray(ds.uniqueQuestionIds) ? ds.uniqueQuestionIds.length : 0,
-          newQuestionsCount: Number(ds.newQuestionsCount ?? 0),
-          repeatCount: Number(ds.repeatCount ?? 0),
-          correctCount: Number(ds.correctCount ?? 0),
-          wrongCount: Number(ds.wrongCount ?? 0),
-          totalDurationSec: Number(ds.totalDurationSec ?? 0),
-        });
+      if (willUseDemo) {
+        hydrateDemoStats();
       } else {
-        setTodayStats({
-          totalAttempts: 0,
-          uniqueCount: 0,
-          newQuestionsCount: 0,
-          repeatCount: 0,
-          correctCount: 0,
-          wrongCount: 0,
-          totalDurationSec: 0,
+        const nextSeen = new Set<string>();
+        const topicStats = new Map<string, { total: number; wrong: number }>();
+        attSnap.docs.forEach((d) => {
+          const data = d.data();
+          const qId = String(data.questionId ?? '');
+          if (qId) nextSeen.add(qId);
+          const top = String(data.topic ?? '').trim();
+          if (top) {
+            const entry = topicStats.get(top) ?? { total: 0, wrong: 0 };
+            entry.total += 1;
+            if (!data.isCorrect) entry.wrong += 1;
+            topicStats.set(top, entry);
+          }
         });
+        setSeenIds(nextSeen);
+
+        const weakSet = new Set<string>();
+        Array.from(topicStats.entries())
+          .filter(([, s]) => s.wrong > 0)
+          .sort((a, b) => b[1].wrong / Math.max(1, b[1].total) - a[1].wrong / Math.max(1, a[1].total))
+          .slice(0, 5)
+          .forEach(([topic]) => weakSet.add(topic));
+        setWeakTopicsSet(weakSet);
+
+        const misList: string[] = [];
+        const srDueSet = new Set<string>();
+        misSnap.docs.forEach((d) => {
+          const data = d.data();
+          const qId = String(data.questionId ?? d.id);
+          if (qId && data.status !== 'dikuasai') {
+            misList.push(qId);
+            if (
+              isSpacedRepetitionDue(
+                typeof data.nextReviewDateKey === 'string' ? data.nextReviewDateKey : undefined,
+                todayKey
+              )
+            ) {
+              srDueSet.add(qId);
+            }
+          }
+        });
+        setMistakeIds(misList);
+
+        const bmSet = new Set<string>();
+        bmSnap.docs.forEach((d) => {
+          const data = d.data();
+          const qId = String(data.questionId ?? d.id);
+          if (qId) {
+            bmSet.add(qId);
+            if (
+              isSpacedRepetitionDue(
+                typeof data.nextReviewDateKey === 'string' ? data.nextReviewDateKey : undefined,
+                todayKey
+              )
+            ) {
+              srDueSet.add(qId);
+            }
+          }
+        });
+        setBookmarkIds(bmSet);
+        setDueSrIds(srDueSet);
+
+        const openSess = sessSnap.docs
+          .map((d) => ({ id: d.id, ...(d.data() as Omit<PracticeSessionDoc, 'id'>) }))
+          .find((s) => s.status === 'in_progress' || s.status === 'paused');
+        setPendingSession(openSess ?? null);
+
+        if (dailySnap.exists()) {
+          const ds = dailySnap.data();
+          setTodayStats({
+            totalAttempts: Number(ds.totalAttempts ?? 0),
+            uniqueCount: Array.isArray(ds.uniqueQuestionIds) ? ds.uniqueQuestionIds.length : 0,
+            newQuestionsCount: Number(ds.newQuestionsCount ?? 0),
+            repeatCount: Number(ds.repeatCount ?? 0),
+            correctCount: Number(ds.correctCount ?? 0),
+            wrongCount: Number(ds.wrongCount ?? 0),
+            totalDurationSec: Number(ds.totalDurationSec ?? 0),
+          });
+        } else {
+          setTodayStats({
+            totalAttempts: 0,
+            uniqueCount: 0,
+            newQuestionsCount: 0,
+            repeatCount: 0,
+            correctCount: 0,
+            wrongCount: 0,
+            totalDurationSec: 0,
+          });
+        }
       }
     } catch (err) {
       setError('Gagal memuat bank soal latihan.');
@@ -332,11 +428,25 @@ export function LatihanHarianPage() {
     } finally {
       setLoadingInit(false);
     }
-  }, [firebaseUser]);
+  }, [
+    backendHealth.adminSdkConfigured,
+    backendHealth.checked,
+    firebaseUser,
+    forceDemo,
+    hydrateDemoStats,
+    manualDemoMode,
+  ]);
 
   useEffect(() => {
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
+
+  // Keep demo stats refreshed when user toggles Demo vs Firebase
+  useEffect(() => {
+    if (isDemoActive) {
+      hydrateDemoStats();
+    }
+  }, [hydrateDemoStats, isDemoActive]);
 
   const startSessionWithIds = useCallback(
     async (params: {
@@ -348,17 +458,15 @@ export function LatihanHarianPage() {
       explMode: 'immediate' | 'end';
       srcFilter: string;
     }) => {
-      if (!firebaseUser) return;
-      const uid = firebaseUser.uid;
       const poolMap = new Map(questionPool.map((q) => [q.questionId, q]));
+      const demoPoolMap = new Map(mapDemoQuestionsToPool().map((q) => [q.questionId, q]));
 
-      // Fetch any retry IDs that might be tryout_only if needed
       const selectedQs: PracticeQuestion[] = [];
       for (const id of params.ids) {
-        const found = poolMap.get(id);
+        const found = poolMap.get(id) ?? demoPoolMap.get(id);
         if (found) {
           selectedQs.push(found);
-        } else {
+        } else if (firebaseUser && !isDemoActive) {
           try {
             const snap = await getDoc(doc(db, 'questions', id));
             if (snap.exists()) {
@@ -393,7 +501,11 @@ export function LatihanHarianPage() {
         return;
       }
 
-      const sessionId = `ps_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
+      const useDemoRunner =
+        isDemoActive || selectedQs.every((q) => q.isDemo === true) || !firebaseUser;
+      const sessionId = `${useDemoRunner ? 'demo_ps_' : 'ps_'}${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
       const dateKey = getJakartaDateKey(new Date());
       const newSession: PracticeSessionDoc = {
         id: sessionId,
@@ -410,29 +522,33 @@ export function LatihanHarianPage() {
         flaggedIds: [],
         currentIndex: 0,
         dateKey,
+        isDemoSession: useDemoRunner,
       };
 
       setBusyAction(true);
       setError(null);
       try {
-        await setDoc(doc(db, 'users', uid, 'practiceSessions', sessionId), {
-          userId: uid,
-          title: newSession.title,
-          mode: newSession.mode,
-          explanationMode: newSession.explanationMode,
-          sourceFilter: newSession.sourceFilter,
-          status: newSession.status,
-          timerEnabled: newSession.timerEnabled,
-          timerLimitSec: newSession.timerLimitSec,
-          elapsedActiveSec: 0,
-          questionIds: newSession.questionIds,
-          answers: {},
-          flaggedIds: [],
-          currentIndex: 0,
-          dateKey,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+        if (!useDemoRunner && firebaseUser) {
+          const uid = firebaseUser.uid;
+          await setDoc(doc(db, 'users', uid, 'practiceSessions', sessionId), {
+            userId: uid,
+            title: newSession.title,
+            mode: newSession.mode,
+            explanationMode: newSession.explanationMode,
+            sourceFilter: newSession.sourceFilter,
+            status: newSession.status,
+            timerEnabled: newSession.timerEnabled,
+            timerLimitSec: newSession.timerLimitSec,
+            elapsedActiveSec: 0,
+            questionIds: newSession.questionIds,
+            answers: {},
+            flaggedIds: [],
+            currentIndex: 0,
+            dateKey,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
         setCompletedResult(null);
         setFeedbackByQ({});
         setActiveSession(newSession);
@@ -442,12 +558,14 @@ export function LatihanHarianPage() {
         questionStartTimeRef.current = Date.now();
       } catch (err) {
         setError('Gagal memulai sesi latihan.');
-        handleFirestoreError(err, OperationType.CREATE, `users/${uid}/practiceSessions`);
+        if (firebaseUser) {
+          handleFirestoreError(err, OperationType.CREATE, `users/${firebaseUser.uid}/practiceSessions`);
+        }
       } finally {
         setBusyAction(false);
       }
     },
-    [firebaseUser, questionPool]
+    [firebaseUser, isDemoActive, questionPool]
   );
 
   // Auto-launch retry mode if navigated from Try Out / Bank Kesalahan
@@ -480,7 +598,7 @@ export function LatihanHarianPage() {
     setError(null);
     try {
       const uid = firebaseUser.uid;
-      const poolMap = new Map(questionPool.map((q) => [q.questionId, q]));
+      const poolMap = new Map(firestorePool.map((q) => [q.questionId, q]));
       const qs: PracticeQuestion[] = [];
       for (const id of sess.questionIds) {
         const found = poolMap.get(id);
@@ -532,7 +650,10 @@ export function LatihanHarianPage() {
   };
 
   const handleStartDailyRecommended = () => {
-    const target = Math.max(5, Math.min(100, profile?.targetSoalHarian ?? questionCount));
+    const target = Math.max(
+      5,
+      Math.min(isDemoActive ? questionPool.length : 100, profile?.targetSoalHarian ?? questionCount)
+    );
     const unseen = questionPool.filter((q) => !seenIds.has(q.questionId)).map((q) => q.questionId);
     const mistakes = mistakeIds.filter((id) => questionPool.some((q) => q.questionId === id));
     const weakest = questionPool
@@ -558,12 +679,12 @@ export function LatihanHarianPage() {
     }
 
     setNotice(
-      `Komposisi Latihan Hari Ini: ${allocation.breakdown.newCount} soal baru, ${allocation.breakdown.mistakeCount} soal salah, ${allocation.breakdown.weakestCount} materi terlemah, ${allocation.breakdown.reviewCount} review.`
+      `Komposisi Latihan Hari Ini${isDemoActive ? ' (Demo)' : ''}: ${allocation.breakdown.newCount} soal baru, ${allocation.breakdown.mistakeCount} soal salah, ${allocation.breakdown.weakestCount} materi terlemah, ${allocation.breakdown.reviewCount} review.`
     );
 
     void startSessionWithIds({
       ids: allocation.selectedIds,
-      title: `Latihan Hari Ini (${getJakartaDateKey()})`,
+      title: `Latihan Hari Ini (${getJakartaDateKey()})${isDemoActive ? ' · Demo' : ''}`,
       mode: 'daily_recommended',
       useTimer: timerEnabled,
       limitSec: timerEnabled ? timerMinutes * 60 : 0,
@@ -588,7 +709,6 @@ export function LatihanHarianPage() {
       return true;
     });
 
-    // Shuffle
     filtered = [...filtered].sort(() => Math.random() - 0.5);
     const count = Math.max(1, Math.min(150, questionCount));
     const chosenIds = filtered.slice(0, count).map((q) => q.questionId);
@@ -600,7 +720,9 @@ export function LatihanHarianPage() {
 
     void startSessionWithIds({
       ids: chosenIds,
-      title: `Latihan ${categoryFilter === 'ALL' ? 'Campuran' : categoryFilter} (${chosenIds.length} Soal)`,
+      title: `Latihan ${categoryFilter === 'ALL' ? 'Campuran' : categoryFilter} (${chosenIds.length} Soal)${
+        isDemoActive ? ' · Demo' : ''
+      }`,
       mode: 'custom',
       useTimer: timerEnabled,
       limitSec: timerEnabled ? timerMinutes * 60 : 0,
@@ -613,7 +735,7 @@ export function LatihanHarianPage() {
 
   // Load personal note whenever active question changes
   useEffect(() => {
-    if (!firebaseUser || !currentQuestion) return;
+    if (!firebaseUser || !currentQuestion || activeSession?.isDemoSession) return;
     const qId = currentQuestion.questionId;
     if (noteByQ[qId] !== undefined) return;
 
@@ -631,13 +753,44 @@ export function LatihanHarianPage() {
     return () => {
       active = false;
     };
-  }, [currentQuestion, firebaseUser, noteByQ]);
+  }, [activeSession?.isDemoSession, currentQuestion, firebaseUser, noteByQ]);
 
   const handleFinishSession = useCallback(async () => {
-    if (!activeSession || !firebaseUser) return;
+    if (!activeSession) return;
     setBusyAction(true);
     setError(null);
+
     try {
+      if (activeSession.isDemoSession || !firebaseUser) {
+        const demoResult = gradeDemoPracticeSession({
+          sessionId: activeSession.id,
+          title: activeSession.title,
+          questionIds: activeSession.questionIds,
+          answers: activeSession.answers,
+          elapsedActiveSec: Math.max(1, elapsedSec),
+        });
+        recordDemoPracticeCompletion({
+          title: activeSession.title,
+          questionIds: activeSession.questionIds,
+          wrongQuestionIds: demoResult.wrongQuestionIds,
+          correctCount: demoResult.summary.correctCount,
+          wrongCount: demoResult.summary.wrongCount + demoResult.summary.blankCount,
+          totalScore: demoResult.summary.totalScore,
+          elapsedActiveSec: Math.max(1, elapsedSec),
+          categoryStatsDelta: demoResult.categoryStatsDelta,
+          topicStatsDelta: demoResult.topicStatsDelta,
+        });
+        setCompletedResult({
+          isDemoResult: true,
+          summary: demoResult.summary,
+          reviews: demoResult.reviews,
+        });
+        setActiveSession(null);
+        setSessionQuestions([]);
+        hydrateDemoStats();
+        return;
+      }
+
       const token = await getIdToken();
       const resp = await fetch('/api/practice/complete-session', {
         method: 'POST',
@@ -664,7 +817,7 @@ export function LatihanHarianPage() {
     } finally {
       setBusyAction(false);
     }
-  }, [activeSession, elapsedSec, firebaseUser, getIdToken, loadWorkspaceData]);
+  }, [activeSession, elapsedSec, firebaseUser, getIdToken, hydrateDemoStats, loadWorkspaceData]);
 
   // Active Timer
   useEffect(() => {
@@ -672,7 +825,11 @@ export function LatihanHarianPage() {
     const timer = window.setInterval(() => {
       setElapsedSec((prev) => {
         const next = prev + 1;
-        if (activeSession.timerEnabled && activeSession.timerLimitSec > 0 && next >= activeSession.timerLimitSec) {
+        if (
+          activeSession.timerEnabled &&
+          activeSession.timerLimitSec > 0 &&
+          next >= activeSession.timerLimitSec
+        ) {
           void handleFinishSession();
         }
         return next;
@@ -682,13 +839,26 @@ export function LatihanHarianPage() {
   }, [activeSession, handleFinishSession, isPaused]);
 
   const handleSelectOption = async (opt: AnswerOption) => {
-    if (!activeSession || !currentQuestion || !firebaseUser || isPaused) return;
+    if (!activeSession || !currentQuestion || isPaused) return;
     const qId = currentQuestion.questionId;
     const nextAnswers = { ...activeSession.answers, [qId]: opt };
     setActiveSession({ ...activeSession, answers: nextAnswers });
 
     const spentSec = Math.max(1, Math.round((Date.now() - questionStartTimeRef.current) / 1000));
     questionStartTimeRef.current = Date.now();
+
+    if (activeSession.isDemoSession || !firebaseUser) {
+      if (activeSession.explanationMode === 'immediate') {
+        const demoFb = gradeDemoPracticeAnswer(qId, opt);
+        if (demoFb) {
+          setFeedbackByQ((prev) => ({
+            ...prev,
+            [qId]: demoFb,
+          }));
+        }
+      }
+      return;
+    }
 
     try {
       await updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
@@ -737,44 +907,58 @@ export function LatihanHarianPage() {
   };
 
   const handlePauseToggle = async () => {
-    if (!activeSession || !firebaseUser) return;
+    if (!activeSession) return;
     const nextPaused = !isPaused;
     setIsPaused(nextPaused);
-    try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
-        status: nextPaused ? 'paused' : 'in_progress',
-        elapsedActiveSec: elapsedSec,
-        currentIndex: activeSession.currentIndex,
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // ignore
+    if (!activeSession.isDemoSession && firebaseUser) {
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
+          status: nextPaused ? 'paused' : 'in_progress',
+          elapsedActiveSec: elapsedSec,
+          currentIndex: activeSession.currentIndex,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore
+      }
     }
   };
 
   const handleToggleFlag = async () => {
-    if (!activeSession || !currentQuestion || !firebaseUser) return;
+    if (!activeSession || !currentQuestion) return;
     const qId = currentQuestion.questionId;
     const exists = activeSession.flaggedIds.includes(qId);
     const nextFlags = exists
       ? activeSession.flaggedIds.filter((id) => id !== qId)
       : [...activeSession.flaggedIds, qId];
     setActiveSession({ ...activeSession, flaggedIds: nextFlags });
-    try {
-      await updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
-        flaggedIds: nextFlags,
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // ignore
+    if (!activeSession.isDemoSession && firebaseUser) {
+      try {
+        await updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
+          flaggedIds: nextFlags,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore
+      }
     }
   };
 
   const handleToggleBookmark = async () => {
-    if (!currentQuestion || !firebaseUser) return;
-    const uid = firebaseUser.uid;
+    if (!currentQuestion) return;
     const qId = currentQuestion.questionId;
     const isBookmarked = bookmarkIds.has(qId);
+    if (activeSession?.isDemoSession || !firebaseUser) {
+      setBookmarkIds((prev) => {
+        const copy = new Set(prev);
+        if (isBookmarked) copy.delete(qId);
+        else copy.add(qId);
+        return copy;
+      });
+      return;
+    }
+
+    const uid = firebaseUser.uid;
     try {
       if (isBookmarked) {
         await deleteDoc(doc(db, 'users', uid, 'bookmarks', qId));
@@ -803,9 +987,13 @@ export function LatihanHarianPage() {
   };
 
   const handleSaveNote = async () => {
-    if (!currentQuestion || !firebaseUser) return;
-    const uid = firebaseUser.uid;
+    if (!currentQuestion) return;
     const qId = currentQuestion.questionId;
+    if (activeSession?.isDemoSession || !firebaseUser) {
+      setNoteOpen(false);
+      return;
+    }
+    const uid = firebaseUser.uid;
     setSavingNote(true);
     try {
       await setDoc(doc(db, 'users', uid, 'questionNotes', qId), {
@@ -825,7 +1013,7 @@ export function LatihanHarianPage() {
     if (!activeSession || idx < 0 || idx >= sessionQuestions.length) return;
     setActiveSession({ ...activeSession, currentIndex: idx });
     questionStartTimeRef.current = Date.now();
-    if (firebaseUser) {
+    if (!activeSession.isDemoSession && firebaseUser) {
       void updateDoc(doc(db, 'users', firebaseUser.uid, 'practiceSessions', activeSession.id), {
         currentIndex: idx,
         elapsedActiveSec: elapsedSec,
@@ -863,23 +1051,45 @@ export function LatihanHarianPage() {
   // =====================================
   if (completedResult) {
     const { summary, reviews } = completedResult;
-    const poolMap = new Map(questionPool.map((q) => [q.questionId, q]));
+    const poolMap = new Map(
+      [...questionPool, ...mapDemoQuestionsToPool()].map((q) => [q.questionId, q])
+    );
 
     return (
       <div className="space-y-6">
+        {completedResult.isDemoResult && (
+          <DemoNoticeBar
+            title="Hasil Latihan Demo"
+            description="Sesi ini dinilai menggunakan bank soal contoh lokal (Demo) dan progresnya telah ditambahkan ke Dashboard & Statistik Demo Anda."
+            isDemoActive
+          />
+        )}
+
         <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <div>
-              <div className="text-xs text-slate-500">Sesi Latihan Selesai · WIB</div>
+              <div className="text-xs text-slate-500">
+                Sesi Latihan Selesai · Asia/Jakarta (WIB)
+                {completedResult.isDemoResult ? ' · Mode Demo' : ''}
+              </div>
               <h2 className="text-xl font-bold text-slate-900 dark:text-white">{summary.title}</h2>
             </div>
-            <button
-              type="button"
-              onClick={() => setCompletedResult(null)}
-              className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] text-white flex items-center gap-2 self-start"
-            >
-              <RotateCcw className="w-4 h-4" /> Latihan Lagi
-            </button>
+            <div className="flex flex-wrap gap-2 self-start">
+              <button
+                type="button"
+                onClick={() => navigate(forceDemo ? '/demo/dashboard' : '/dashboard')}
+                className="px-4 py-2 text-xs font-semibold rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800"
+              >
+                Lihat Dashboard
+              </button>
+              <button
+                type="button"
+                onClick={() => setCompletedResult(null)}
+                className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#2563EB] hover:bg-blue-700 text-white flex items-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" /> Latihan Lagi
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
@@ -919,33 +1129,43 @@ export function LatihanHarianPage() {
                 key={rev.questionId}
                 className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-slate-700 dark:text-slate-200">
                     <span className="font-mono-tabular">No. {idx + 1}</span>
-                    <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#2563EB] dark:text-blue-300">
-                      {rev.category}
+                    <span className="text-slate-400" aria-hidden="true">
+                      ·
                     </span>
-                    {rev.topic && <span className="text-slate-500">{rev.topic}</span>}
+                    <span className="text-[#2563EB] dark:text-blue-400">{rev.category}</span>
+                    {rev.topic && (
+                      <>
+                        <span className="text-slate-400" aria-hidden="true">
+                          ·
+                        </span>
+                        <span className="text-slate-500 font-normal">{rev.topic}</span>
+                      </>
+                    )}
                   </div>
                   <span
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold ${
+                    className={`inline-flex items-center gap-1.5 font-semibold font-mono-tabular ${
                       rev.isCorrect
-                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
-                        : 'bg-red-50 text-red-700 dark:bg-red-950/40 dark:text-red-300'
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-red-700 dark:text-red-400'
                     }`}
                   >
                     {rev.isCorrect ? (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     ) : (
-                      <XCircle className="w-3.5 h-3.5" />
+                      <XCircle className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    Jawaban: {rev.selectedAnswer || '-'} · Kunci: {rev.correctAnswer} (Poin{' '}
-                    {rev.score})
+                    <span>
+                      Jawaban: {rev.selectedAnswer || '-'} · Kunci: {rev.correctAnswer} · Poin{' '}
+                      {rev.score}
+                    </span>
                   </span>
                 </div>
 
                 {q && (
-                  <div className="text-sm">
+                  <div className="text-sm leading-relaxed">
                     <MathText text={q.questionText} />
                     <QuestionImagePreview url={q.questionImage} />
                   </div>
@@ -985,7 +1205,12 @@ export function LatihanHarianPage() {
         {/* Header Bar */}
         <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-xs text-slate-500">{activeSession.title}</div>
+            <div className="text-xs text-slate-500 flex items-center gap-1.5">
+              <span>{activeSession.title}</span>
+              {activeSession.isDemoSession && (
+                <span className="font-semibold text-[#F59E0B]">· Mode Demo</span>
+              )}
+            </div>
             <div className="text-sm font-bold font-mono-tabular">
               Terjawab {answeredCount}/{sessionQuestions.length} ({progressPct}%)
             </div>
@@ -1030,8 +1255,8 @@ export function LatihanHarianPage() {
             <Pause className="w-10 h-10 text-[#F59E0B] mx-auto" />
             <h3 className="text-lg font-bold">Sesi Latihan Dijeda</h3>
             <p className="text-xs text-slate-500 max-w-md mx-auto">
-              Progres jawaban dan waktu aktif Anda telah tersimpan ke akun. Anda bisa melanjutkan
-              kapan saja, bahkan setelah menutup halaman.
+              Progres jawaban dan waktu aktif Anda aman tersimpan. Tekan tombol di bawah untuk
+              melanjutkan pengerjaan soal.
             </p>
             <button
               type="button"
@@ -1046,15 +1271,20 @@ export function LatihanHarianPage() {
             {/* Main Question Panel */}
             <div className="lg:col-span-8 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 text-xs">
                   <span className="px-2.5 py-1 rounded bg-[#16365C] text-white font-bold font-mono-tabular">
                     Soal {activeSession.currentIndex + 1} / {sessionQuestions.length}
                   </span>
-                  <span className="px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/40 text-[#2563EB] dark:text-blue-300 font-semibold">
+                  <span className="font-semibold text-[#2563EB] dark:text-blue-400">
                     {currentQuestion.category}
                   </span>
                   {currentQuestion.topic && (
-                    <span className="text-slate-500">{currentQuestion.topic}</span>
+                    <>
+                      <span className="text-slate-400" aria-hidden="true">
+                        ·
+                      </span>
+                      <span className="text-slate-500">{currentQuestion.topic}</span>
+                    </>
                   )}
                 </div>
 
@@ -1063,6 +1293,7 @@ export function LatihanHarianPage() {
                     type="button"
                     onClick={() => void handleToggleBookmark()}
                     title="Simpan ke Bookmark"
+                    aria-label="Simpan ke Bookmark"
                     className={`p-2 rounded-lg border text-xs flex items-center gap-1 ${
                       isBookmarked
                         ? 'border-blue-500 bg-blue-50 text-[#2563EB] dark:bg-blue-950/40'
@@ -1093,14 +1324,17 @@ export function LatihanHarianPage() {
                     <StickyNote className="w-3.5 h-3.5" />
                     <span className="hidden sm:inline">Catatan</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setReportQId(qId)}
-                    title="Laporkan Soal"
-                    className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs flex items-center gap-1"
-                  >
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B]" />
-                  </button>
+                  {firebaseUser && !activeSession.isDemoSession && (
+                    <button
+                      type="button"
+                      onClick={() => setReportQId(qId)}
+                      title="Laporkan Soal"
+                      aria-label="Laporkan Soal"
+                      className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 text-xs flex items-center gap-1"
+                    >
+                      <AlertTriangle className="w-3.5 h-3.5 text-[#F59E0B]" />
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1160,12 +1394,12 @@ export function LatihanHarianPage() {
                 >
                   <div className="font-bold flex items-center gap-2">
                     {feedback.isCorrect ? (
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                     ) : (
-                      <XCircle className="w-4 h-4 text-red-600" />
+                      <XCircle className="w-4 h-4 text-red-600 shrink-0" />
                     )}
-                    <span>
-                      {feedback.isCorrect ? 'Jawaban Tepat!' : 'Belum Tepat'} · Kunci:{' '}
+                    <span className="font-mono-tabular">
+                      {feedback.isCorrect ? 'Jawaban Tepat' : 'Belum Tepat'} · Kunci:{' '}
                       {feedback.correctAnswer} · Skor: {feedback.score}
                     </span>
                   </div>
@@ -1279,6 +1513,25 @@ export function LatihanHarianPage() {
 
   return (
     <div className="space-y-6">
+      {(isDemoActive || (firebaseUser && !backendHealth.adminSdkConfigured)) && (
+        <DemoNoticeBar
+          title={isDemoActive ? 'Mode Demo · Bank Soal Contoh' : 'Data Firebase Aktif'}
+          description={
+            isDemoActive
+              ? 'Menampilkan 18 soal contoh SKD (TWK, TIU, TKP) & SKB BPS beserta kunci jawaban dan pembahasan lokal karena Firebase Admin SDK ditunda.'
+              : 'Menggunakan bank soal dari Firestore.'
+          }
+          canSwitchToLive={Boolean(firebaseUser && !forceDemo && firestorePool.length > 0)}
+          isDemoActive={isDemoActive}
+          onToggleDemo={(val) => setManualDemoMode(val)}
+          onResetDemo={() => {
+            resetDemoSnapshot();
+            hydrateDemoStats();
+            setNotice('Statistik latihan Demo telah direset ke kondisi awal.');
+          }}
+        />
+      )}
+
       <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-lg bg-[#2563EB] text-white flex items-center justify-center shrink-0">
@@ -1286,7 +1539,7 @@ export function LatihanHarianPage() {
           </div>
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-              Latihan Harian Terstruktur
+              Latihan Harian Terstruktur{isDemoActive ? ' (Demo)' : ''}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Tanggal aktif WIB: <span className="font-mono-tabular">{getJakartaDateKey()}</span> ·
@@ -1307,18 +1560,18 @@ export function LatihanHarianPage() {
       </div>
 
       {error && (
-        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 text-xs text-red-700 dark:text-red-300">
+        <div className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
           {error}
         </div>
       )}
       {notice && (
-        <div className="p-3.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-xs text-blue-700 dark:text-blue-300">
+        <div className="p-3.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900 text-xs text-blue-700 dark:text-blue-300">
           {notice}
         </div>
       )}
 
       {/* Pending / Paused Session Resume Banner */}
-      {pendingSession && (
+      {pendingSession && !isDemoActive && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
             <div className="text-xs font-bold text-amber-800 dark:text-amber-300">
@@ -1344,7 +1597,7 @@ export function LatihanHarianPage() {
       <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between text-xs">
           <span className="font-bold text-slate-900 dark:text-white">
-            Progres Latihan Hari Ini (Asia/Jakarta)
+            Progres Latihan Hari Ini (Asia/Jakarta){isDemoActive ? ' · Data Demo' : ''}
           </span>
           <span className="font-mono-tabular font-semibold text-[#2563EB]">
             {todayStats.uniqueCount} / {targetHarian} soal unik ({dailyPct}%)
@@ -1387,20 +1640,26 @@ export function LatihanHarianPage() {
 
       {/* Custom Practice Builder */}
       <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5">
-        <div>
-          <h3 className="text-base font-bold text-slate-900 dark:text-white">
-            Konfigurasi Latihan Mandiri
-          </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Stok tersedia di bank soal latihan:{' '}
-            <strong className="font-mono-tabular">{questionPool.length}</strong> soal published
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-white">
+              Konfigurasi Latihan Mandiri
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Stok tersedia di bank soal{isDemoActive ? ' Demo' : ' latihan'}:{' '}
+              <strong className="font-mono-tabular">{questionPool.length}</strong> soal{' '}
+              {isDemoActive ? 'contoh' : 'published'}
+            </p>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           <div>
-            <label className="block text-xs font-semibold mb-1">Tipe Ujian</label>
+            <label htmlFor="latihan-exam-type" className="block text-xs font-semibold mb-1">
+              Tipe Ujian
+            </label>
             <select
+              id="latihan-exam-type"
               value={examTypeFilter}
               onChange={(e) => {
                 setExamTypeFilter(e.target.value as 'ALL' | ExamType);
@@ -1416,8 +1675,11 @@ export function LatihanHarianPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Kategori</label>
+            <label htmlFor="latihan-category" className="block text-xs font-semibold mb-1">
+              Kategori
+            </label>
             <select
+              id="latihan-category"
               value={categoryFilter}
               onChange={(e) => {
                 setCategoryFilter(e.target.value);
@@ -1435,8 +1697,11 @@ export function LatihanHarianPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Materi / Topik</label>
+            <label htmlFor="latihan-topic" className="block text-xs font-semibold mb-1">
+              Materi / Topik
+            </label>
             <select
+              id="latihan-topic"
               value={topicFilter}
               onChange={(e) => setTopicFilter(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -1451,8 +1716,11 @@ export function LatihanHarianPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Tingkat Kesulitan</label>
+            <label htmlFor="latihan-difficulty" className="block text-xs font-semibold mb-1">
+              Tingkat Kesulitan
+            </label>
             <select
+              id="latihan-difficulty"
               value={difficultyFilter}
               onChange={(e) => setDifficultyFilter(e.target.value as 'ALL' | DifficultyLevel)}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -1465,8 +1733,11 @@ export function LatihanHarianPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Sumber Soal</label>
+            <label htmlFor="latihan-source" className="block text-xs font-semibold mb-1">
+              Sumber Soal
+            </label>
             <select
+              id="latihan-source"
               value={sourceFilter}
               onChange={(e) => setSourceFilter(e.target.value as SourceFilter)}
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
@@ -1481,8 +1752,11 @@ export function LatihanHarianPage() {
           </div>
 
           <div>
-            <label className="block text-xs font-semibold mb-1">Jumlah Soal</label>
+            <label htmlFor="latihan-count" className="block text-xs font-semibold mb-1">
+              Jumlah Soal
+            </label>
             <input
+              id="latihan-count"
               type="number"
               min={1}
               max={150}
@@ -1513,6 +1787,7 @@ export function LatihanHarianPage() {
                   max={180}
                   value={timerMinutes}
                   onChange={(e) => setTimerMinutes(Number(e.target.value))}
+                  aria-label="Durasi timer dalam menit"
                   className="w-24 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono-tabular"
                 />
               </div>
