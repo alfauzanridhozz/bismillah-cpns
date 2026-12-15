@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "types": ["node"],
+    "lib": ["ES2022"],
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "isolatedModules": true,
+    "moduleDetection": "force",
+    "allowImportingTsExtensions": true,
+    "noEmit": true
+  },
+  "include": [
+    "api/**/*.ts",
+    "server.ts",
+    "serverFirebaseConfig.ts",
+    "serverFirestoreRest.ts",
+    "serverRoutes.ts",
+    "server*.test.ts",
+    "src/utils/analytics.ts",
+    "src/utils/cpnsRules.ts",
+    "src/utils/questionImport.ts",
+    "src/utils/studyDistribution.ts",
+    "src/utils/*.test.ts"
+  ],
+  "exclude": ["dist", "node_modules"]
+}

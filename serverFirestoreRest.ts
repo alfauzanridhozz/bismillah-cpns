@@ -316,6 +316,59 @@ export async function batchReadAdminSdkDocs(
   return result;
 }
 
+export function extractSafeErrorInfo(error: unknown): { code: string; message: string } {
+  const errObj = error && typeof error === 'object' ? (error as Record<string, unknown>) : null;
+  const rawCode = typeof errObj?.code === 'string' && errObj.code.trim() ? errObj.code.trim() : '';
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : typeof error === 'string'
+          ? error
+          : 'Unknown error';
+
+  let code = rawCode;
+  if (!code) {
+    const httpMatch = /failed \((\d{3})\)/.exec(rawMessage);
+    const statusMatch = /"status"\s*:\s*"([A-Z_]+)"/.exec(rawMessage);
+    if (httpMatch) {
+      code = statusMatch ? `HTTP_${httpMatch[1]}_${statusMatch[1]}` : `HTTP_${httpMatch[1]}`;
+    } else if (error instanceof Error && error.name && error.name !== 'Error') {
+      code = error.name;
+    } else {
+      code = 'UNKNOWN_ERROR';
+    }
+  }
+
+  let message = rawMessage;
+  const jsonMsgMatch = /"message"\s*:\s*"([^"]+)"/.exec(rawMessage);
+  if (/^Firestore .+ failed \(\d{3}\):/.test(rawMessage) && jsonMsgMatch) {
+    const prefix = rawMessage.split(':')[0];
+    message = `${prefix}: ${jsonMsgMatch[1]}`;
+  }
+
+  message = message
+    .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
+    .replace(/eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*/g, '[REDACTED_JWT]')
+    .replace(
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+      '[REDACTED_PRIVATE_KEY]'
+    )
+    .replace(
+      /(private_key|client_email|apiKey|api_key|idToken|refreshToken|access_token|secret)\s*[:=]\s*["']?[^"',}\s]+["']?/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 280);
+
+  return {
+    code: code.slice(0, 80),
+    message: message || 'Unknown error',
+  };
+}
+
 export function isValidDocId(id: string): boolean {
   return typeof id === 'string' && id.length >= 1 && id.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(id);
 }
@@ -327,16 +380,25 @@ export function makeAuthMiddleware(config: FirebaseAppletConfig | null) {
     next: NextFunction
   ): Promise<void> {
     if (!config) {
+      console.error(
+        `[auth] stage=verifyIdToken path=${req.path} code=MISSING_FIREBASE_CONFIG message=Konfigurasi Firebase server belum aktif.`
+      );
       res.status(503).json({ error: 'Konfigurasi Firebase belum aktif.' });
       return;
     }
     const header = req.headers.authorization;
     if (!header || !header.startsWith('Bearer ')) {
+      console.warn(
+        `[auth] stage=verifyIdToken path=${req.path} code=MISSING_AUTH_HEADER message=Header Authorization Bearer tidak ditemukan.`
+      );
       res.status(401).json({ error: 'Token autentikasi tidak ditemukan.' });
       return;
     }
     const token = header.slice('Bearer '.length).trim();
     if (!token) {
+      console.warn(
+        `[auth] stage=verifyIdToken path=${req.path} code=EMPTY_AUTH_TOKEN message=Bearer token kosong.`
+      );
       res.status(401).json({ error: 'Token autentikasi kosong.' });
       return;
     }
@@ -346,7 +408,11 @@ export function makeAuthMiddleware(config: FirebaseAppletConfig | null) {
       req.authUser = decoded;
       req.idToken = token;
       next();
-    } catch {
+    } catch (error) {
+      const safe = extractSafeErrorInfo(error);
+      console.error(
+        `[auth] stage=verifyIdToken path=${req.path} code=${safe.code} message=${safe.message}`
+      );
       res.status(401).json({ error: 'Token autentikasi tidak valid atau telah kedaluwarsa.' });
     }
   };

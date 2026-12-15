@@ -9,7 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.backend.json --noEmit && tsc -p api/tsconfig.json --noEmit && tsc --noEmit"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -10,6 +10,7 @@ import {
 import {
   commitWritesViaRest,
   docResourcePrefix,
+  extractSafeErrorInfo,
   getDocViaRest,
   isValidDocId,
   makeAuthMiddleware,
@@ -92,12 +93,14 @@ export function createApp() {
   });
 
   app.post('/api/auth/session', requireFirebaseAuth, async (req: AuthedRequest, res: Response) => {
+    let stage: 'baca roles/{uid}' | 'bootstrap Super Admin' = 'baca roles/{uid}';
     try {
       const decoded = req.authUser!;
       const idToken = req.idToken!;
       const resolved = await resolveCallerRole(req);
 
       if (resolved.bootstrapped && !resolved.roleDoc && firebaseConfig) {
+        stage = 'bootstrap Super Admin';
         const prefix = docResourcePrefix(firebaseConfig);
         await commitWritesViaRest(
           firebaseConfig,
@@ -124,6 +127,7 @@ export function createApp() {
           ],
           idToken
         );
+        stage = 'baca roles/{uid}';
         const refreshed = await resolveCallerRole(req);
         res.json({
           uid: decoded.uid,
@@ -147,7 +151,11 @@ export function createApp() {
         isBootstrappedSuperAdmin: resolved.bootstrapped,
       });
     } catch (error) {
-      console.error('Error in /api/auth/session:', error);
+      const safe = extractSafeErrorInfo(error);
+      const uid = req.authUser?.uid ?? 'unknown';
+      console.error(
+        `[auth/session] stage="${stage}" uid=${uid} code=${safe.code} message=${safe.message}`
+      );
       res.status(500).json({ error: 'Gagal memverifikasi sesi akun.' });
     }
   });
@@ -609,7 +617,12 @@ async function startServer() {
 
   if (!isProd) {
     const vitePkg: string = 'vite';
-    const { createServer: createViteServer } = (await import(vitePkg)) as typeof import('vite');
+    const { createServer: createViteServer } = (await import(vitePkg)) as {
+      createServer: (opts: {
+        server: { middlewareMode: boolean };
+        appType: string;
+      }) => Promise<{ middlewares: express.RequestHandler }>;
+    };
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
