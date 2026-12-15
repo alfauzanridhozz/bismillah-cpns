@@ -1,0 +1,1041 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Safety Net: Default deny all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isVerified() && request.auth.token.email == 'alfauzanridhozz@gmail.com';
+    }
+
+    function hasRoleDoc(uid) {
+      return exists(/databases/$(database)/documents/roles/$(uid));
+    }
+
+    function getRoleDoc(uid) {
+      return get(/databases/$(database)/documents/roles/$(uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() || (
+        isVerified() &&
+        hasRoleDoc(request.auth.uid) &&
+        getRoleDoc(request.auth.uid).role == 'super_admin' &&
+        getRoleDoc(request.auth.uid).status == 'active'
+      );
+    }
+
+    function isAdminOrSuper() {
+      return isSuperAdmin() || (
+        isVerified() &&
+        hasRoleDoc(request.auth.uid) &&
+        getRoleDoc(request.auth.uid).role == 'admin' &&
+        getRoleDoc(request.auth.uid).status == 'active'
+      );
+    }
+
+    function isActiveUser() {
+      return isSuperAdmin() || (
+        isVerified() &&
+        hasRoleDoc(request.auth.uid) &&
+        getRoleDoc(request.auth.uid).status == 'active'
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidRoleAssignment(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'status', 'createdAt', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'status', 'inviteCodeUsed', 'createdAt', 'updatedAt', 'updatedBy']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role in ['super_admin', 'admin', 'user'] &&
+        data.status in ['active', 'suspended'] &&
+        (!('inviteCodeUsed' in data) || (data.inviteCodeUsed is string && data.inviteCodeUsed.size() <= 64)) &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInviteCode(data) {
+      return data.keys().hasAll(['code', 'label', 'maxUses', 'usedCount', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'label', 'maxUses', 'usedCount', 'isActive', 'expiresAt', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.code is string && data.code.size() >= 4 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.label is string && data.label.size() <= 100 &&
+        data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 10000 &&
+        data.usedCount is number && data.usedCount >= 0 && data.usedCount <= data.maxUses &&
+        data.isActive is bool &&
+        (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp) &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'nama', 'username', 'fotoUrl', 'targetInstansi', 'jabatan',
+          'tanggalUjian', 'targetSkorTWK', 'targetSkorTIU', 'targetSkorTKP',
+          'targetSoalHarian', 'durasiBelajarMenit', 'onboardingCompleted',
+          'themePreference', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'nama', 'username', 'fotoUrl', 'targetInstansi', 'jabatan',
+          'tanggalUjian', 'targetSkorTWK', 'targetSkorTIU', 'targetSkorTKP',
+          'targetSoalHarian', 'durasiBelajarMenit', 'onboardingCompleted',
+          'themePreference', 'leaderboardConsent', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        data.email is string && data.email.size() <= 254 &&
+        data.nama is string && data.nama.size() >= 2 && data.nama.size() <= 100 &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 32 && data.username.matches('^[a-zA-Z0-9_.]+$') &&
+        data.fotoUrl is string && data.fotoUrl.size() <= 500 &&
+        data.targetInstansi is string && data.targetInstansi.size() <= 120 &&
+        data.jabatan is string && data.jabatan.size() <= 120 &&
+        data.tanggalUjian is string && data.tanggalUjian.size() <= 20 &&
+        data.targetSkorTWK is number && data.targetSkorTWK >= 0 && data.targetSkorTWK <= 150 &&
+        data.targetSkorTIU is number && data.targetSkorTIU >= 0 && data.targetSkorTIU <= 175 &&
+        data.targetSkorTKP is number && data.targetSkorTKP >= 0 && data.targetSkorTKP <= 225 &&
+        data.targetSoalHarian is number && data.targetSoalHarian >= 1 && data.targetSoalHarian <= 200 &&
+        data.durasiBelajarMenit is number && data.durasiBelajarMenit >= 10 && data.durasiBelajarMenit <= 600 &&
+        data.onboardingCompleted is bool &&
+        data.themePreference in ['light', 'dark', 'system'] &&
+        (!('leaderboardConsent' in data) || data.leaderboardConsent is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, uid) {
+      return data.keys().hasAll(['uid', 'nama', 'username', 'fotoUrl', 'targetInstansi', 'totalSkorTerbaik', 'totalTryOut', 'totalSoalSelesai', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'nama', 'username', 'fotoUrl', 'targetInstansi', 'totalSkorTerbaik', 'totalTryOut', 'totalSoalSelesai', 'consentGranted', 'updatedAt']) &&
+        data.uid == uid &&
+        data.nama is string && data.nama.size() <= 100 &&
+        data.username is string && data.username.size() <= 32 &&
+        data.fotoUrl is string && data.fotoUrl.size() <= 500 &&
+        data.targetInstansi is string && data.targetInstansi.size() <= 120 &&
+        data.totalSkorTerbaik is number && data.totalSkorTerbaik >= 0 && data.totalSkorTerbaik <= 1000 &&
+        data.totalTryOut is number && data.totalTryOut >= 0 &&
+        data.totalSoalSelesai is number && data.totalSoalSelesai >= 0 &&
+        (!('consentGranted' in data) || data.consentGranted is bool) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPackageLeaderboardEntry(data, uid) {
+      return data.keys().hasAll([
+          'entryId', 'packageId', 'packageJudul', 'uid', 'username',
+          'targetInstansi', 'bestScore', 'bestDurationSec', 'attemptsCount',
+          'consentGranted', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'entryId', 'packageId', 'packageJudul', 'uid', 'username',
+          'targetInstansi', 'bestScore', 'bestDurationSec', 'attemptsCount',
+          'consentGranted', 'updatedAt'
+        ]) &&
+        isValidId(data.entryId) &&
+        isValidId(data.packageId) &&
+        data.packageJudul is string && data.packageJudul.size() >= 1 && data.packageJudul.size() <= 150 &&
+        data.uid == uid &&
+        data.username is string && data.username.size() >= 1 && data.username.size() <= 32 &&
+        data.targetInstansi is string && data.targetInstansi.size() <= 120 &&
+        data.bestScore is number && data.bestScore >= 0 && data.bestScore <= 1000 &&
+        data.bestDurationSec is number && data.bestDurationSec >= 0 && data.bestDurationSec <= 36000 &&
+        data.attemptsCount is number && data.attemptsCount >= 0 && data.attemptsCount <= 1000 &&
+        data.consentGranted is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMateriCategory(data) {
+      return data.keys().hasAll(['examType', 'kategori', 'nama', 'submateri', 'deskripsi', 'urutan', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['examType', 'kategori', 'nama', 'submateri', 'deskripsi', 'urutan', 'isActive', 'createdBy', 'createdAt', 'updatedAt']) &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.kategori is string && data.kategori.size() >= 1 && data.kategori.size() <= 64 &&
+        data.nama is string && data.nama.size() >= 1 && data.nama.size() <= 120 &&
+        data.submateri is list && data.submateri.size() <= 50 &&
+        (data.submateri.size() == 0 || data.submateri[0] is string) &&
+        data.deskripsi is string && data.deskripsi.size() <= 400 &&
+        data.urutan is number && data.urutan >= 0 &&
+        data.isActive is bool &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublicQuestion(data) {
+      return data.keys().hasAll([
+          'questionId', 'examType', 'category', 'topic', 'subtopic', 'difficulty',
+          'questionText', 'questionImage', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
+          'source', 'usageType', 'status', 'searchTokens', 'randomBucket',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'questionId', 'examType', 'category', 'topic', 'subtopic', 'difficulty',
+          'questionText', 'questionImage', 'optionA', 'optionB', 'optionC', 'optionD', 'optionE',
+          'source', 'usageType', 'status', 'searchTokens', 'randomBucket',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.questionId) &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        data.topic is string && data.topic.size() <= 120 &&
+        data.subtopic is string && data.subtopic.size() <= 120 &&
+        data.difficulty in ['mudah', 'sedang', 'sulit'] &&
+        data.questionText is string && data.questionText.size() >= 1 && data.questionText.size() <= 5000 &&
+        data.questionImage is string && data.questionImage.size() <= 500 &&
+        data.optionA is string && data.optionA.size() <= 1000 &&
+        data.optionB is string && data.optionB.size() <= 1000 &&
+        data.optionC is string && data.optionC.size() <= 1000 &&
+        data.optionD is string && data.optionD.size() <= 1000 &&
+        data.optionE is string && data.optionE.size() <= 1000 &&
+        data.source is string && data.source.size() <= 150 &&
+        data.usageType in ['practice_only', 'tryout_only', 'both'] &&
+        data.status in ['draft', 'published', 'archived'] &&
+        data.searchTokens is list && data.searchTokens.size() <= 30 &&
+        (data.searchTokens.size() == 0 || data.searchTokens[0] is string) &&
+        data.randomBucket is number && data.randomBucket >= 0 && data.randomBucket <= 1 &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionSecret(data) {
+      return data.keys().hasAll(['questionId', 'examType', 'category', 'correctAnswer', 'scoreA', 'scoreB', 'scoreC', 'scoreD', 'scoreE', 'explanation', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['questionId', 'examType', 'category', 'correctAnswer', 'scoreA', 'scoreB', 'scoreC', 'scoreD', 'scoreE', 'explanation', 'updatedBy', 'updatedAt']) &&
+        isValidId(data.questionId) &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 64 &&
+        data.correctAnswer in ['A', 'B', 'C', 'D', 'E'] &&
+        data.scoreA is number && data.scoreA >= 0 && data.scoreA <= 10 &&
+        data.scoreB is number && data.scoreB >= 0 && data.scoreB <= 10 &&
+        data.scoreC is number && data.scoreC >= 0 && data.scoreC <= 10 &&
+        data.scoreD is number && data.scoreD >= 0 && data.scoreD <= 10 &&
+        data.scoreE is number && data.scoreE >= 0 && data.scoreE <= 10 &&
+        data.explanation is string && data.explanation.size() <= 5000 &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTryOutPackage(data) {
+      return data.keys().hasAll([
+          'judul', 'deskripsi', 'examType', 'packageMode', 'questionIds', 'composition',
+          'durasiMenit', 'jumlahSoal', 'jadwalMulai', 'jadwalSelesai', 'maxAttempts',
+          'shuffleQuestions', 'showExplanation', 'enableLeaderboard', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'judul', 'deskripsi', 'examType', 'packageMode', 'questionIds', 'composition',
+          'durasiMenit', 'jumlahSoal', 'jadwalMulai', 'jadwalSelesai', 'maxAttempts',
+          'shuffleQuestions', 'showExplanation', 'enableLeaderboard', 'isPublished',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
+        data.judul is string && data.judul.size() >= 1 && data.judul.size() <= 150 &&
+        data.deskripsi is string && data.deskripsi.size() <= 600 &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.packageMode in ['fixed', 'random'] &&
+        data.questionIds is list && data.questionIds.size() <= 200 &&
+        data.composition is list && data.composition.size() <= 20 &&
+        data.durasiMenit is number && data.durasiMenit >= 1 && data.durasiMenit <= 300 &&
+        data.jumlahSoal is number && data.jumlahSoal >= 1 && data.jumlahSoal <= 200 &&
+        data.jadwalMulai is string && data.jadwalMulai.size() <= 40 &&
+        data.jadwalSelesai is string && data.jadwalSelesai.size() <= 40 &&
+        data.maxAttempts is number && data.maxAttempts >= 0 && data.maxAttempts <= 100 &&
+        data.shuffleQuestions is bool &&
+        data.showExplanation is bool &&
+        data.enableLeaderboard is bool &&
+        data.isPublished is bool &&
+        data.createdBy is string && data.createdBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTryOutAttempt(data) {
+      return data.keys().hasAll([
+          'userId', 'packageId', 'packageJudul', 'examType', 'status', 'durasiMenit',
+          'startedAtMs', 'serverDeadlineMs', 'questionIds', 'answers', 'flaggedIds',
+          'currentIndex', 'showExplanation', 'enableLeaderboard', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'packageId', 'packageJudul', 'examType', 'status', 'durasiMenit',
+          'startedAtMs', 'serverDeadlineMs', 'questionIds', 'answers', 'flaggedIds',
+          'currentIndex', 'showExplanation', 'enableLeaderboard', 'resultId', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        isValidId(data.packageId) &&
+        data.packageJudul is string && data.packageJudul.size() <= 150 &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.status in ['in_progress', 'submitted'] &&
+        data.durasiMenit is number && data.durasiMenit >= 1 && data.durasiMenit <= 300 &&
+        data.startedAtMs is number &&
+        data.serverDeadlineMs is number &&
+        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 200 &&
+        data.answers is map &&
+        data.flaggedIds is list && data.flaggedIds.size() <= 200 &&
+        data.currentIndex is number && data.currentIndex >= 0 &&
+        data.showExplanation is bool &&
+        data.enableLeaderboard is bool &&
+        (!('resultId' in data) || (data.resultId is string && data.resultId.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTryOutResult(data) {
+      return data.keys().hasAll([
+          'userId', 'userName', 'attemptId', 'packageId', 'packageJudul', 'examType',
+          'skorTWK', 'skorTIU', 'skorTKP', 'skorSKB', 'totalSkor', 'lulusPassingGrade',
+          'durasiDetik', 'totalSoal', 'totalBenar', 'totalSalah', 'totalKosong',
+          'categoryBreakdown', 'wrongQuestionIds', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'userName', 'attemptId', 'packageId', 'packageJudul', 'examType',
+          'skorTWK', 'skorTIU', 'skorTKP', 'skorSKB', 'totalSkor', 'lulusPassingGrade',
+          'durasiDetik', 'totalSoal', 'totalBenar', 'totalSalah', 'totalKosong',
+          'categoryBreakdown', 'wrongQuestionIds', 'createdAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.userName is string && data.userName.size() <= 120 &&
+        isValidId(data.attemptId) &&
+        isValidId(data.packageId) &&
+        data.packageJudul is string && data.packageJudul.size() <= 150 &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.skorTWK is number && data.skorTWK >= 0 &&
+        data.skorTIU is number && data.skorTIU >= 0 &&
+        data.skorTKP is number && data.skorTKP >= 0 &&
+        data.skorSKB is number && data.skorSKB >= 0 &&
+        data.totalSkor is number && data.totalSkor >= 0 &&
+        data.lulusPassingGrade is bool &&
+        data.durasiDetik is number && data.durasiDetik >= 0 &&
+        data.totalSoal is number && data.totalSoal >= 0 &&
+        data.totalBenar is number && data.totalBenar >= 0 &&
+        data.totalSalah is number && data.totalSalah >= 0 &&
+        data.totalKosong is number && data.totalKosong >= 0 &&
+        data.categoryBreakdown is list && data.categoryBreakdown.size() <= 20 &&
+        data.wrongQuestionIds is list && data.wrongQuestionIds.size() <= 200 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidQuestionReport(data) {
+      return data.keys().hasAll(['questionId', 'reporterUid', 'alasan', 'detail', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['questionId', 'reporterUid', 'alasan', 'detail', 'status', 'catatanAdmin', 'createdAt', 'updatedAt']) &&
+        isValidId(data.questionId) &&
+        isValidId(data.reporterUid) &&
+        data.alasan is string && data.alasan.size() >= 1 && data.alasan.size() <= 120 &&
+        data.detail is string && data.detail.size() <= 1000 &&
+        data.status in ['open', 'reviewed', 'resolved'] &&
+        (!('catatanAdmin' in data) || (data.catatanAdmin is string && data.catatanAdmin.size() <= 500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformSettings(data) {
+      return data.keys().hasAll(['namaPlatform', 'tahunSeleksi', 'passingGradeTWK', 'passingGradeTIU', 'passingGradeTKP', 'registrasiWajibKodeUndangan', 'pengumuman', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['namaPlatform', 'tahunSeleksi', 'passingGradeTWK', 'passingGradeTIU', 'passingGradeTKP', 'registrasiWajibKodeUndangan', 'pengumuman', 'updatedBy', 'updatedAt']) &&
+        data.namaPlatform is string && data.namaPlatform.size() >= 1 && data.namaPlatform.size() <= 100 &&
+        data.tahunSeleksi is number && data.tahunSeleksi >= 2024 && data.tahunSeleksi <= 2035 &&
+        data.passingGradeTWK is number && data.passingGradeTWK >= 0 && data.passingGradeTWK <= 150 &&
+        data.passingGradeTIU is number && data.passingGradeTIU >= 0 && data.passingGradeTIU <= 175 &&
+        data.passingGradeTKP is number && data.passingGradeTKP >= 0 && data.passingGradeTKP <= 225 &&
+        data.registrasiWajibKodeUndangan is bool &&
+        data.pengumuman is string && data.pengumuman.size() <= 500 &&
+        data.updatedBy is string && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeSession(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'title', 'mode', 'explanationMode', 'sourceFilter', 'status',
+          'timerEnabled', 'timerLimitSec', 'elapsedActiveSec', 'questionIds', 'answers',
+          'flaggedIds', 'currentIndex', 'dateKey', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'title', 'mode', 'explanationMode', 'sourceFilter', 'status',
+          'timerEnabled', 'timerLimitSec', 'elapsedActiveSec', 'questionIds', 'answers',
+          'flaggedIds', 'currentIndex', 'dateKey', 'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == uid &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 180 &&
+        data.mode in ['custom', 'daily_recommended', 'tryout_wrong_retry'] &&
+        data.explanationMode in ['immediate', 'end'] &&
+        data.sourceFilter is string && data.sourceFilter.size() <= 40 &&
+        data.status in ['in_progress', 'paused', 'completed'] &&
+        data.timerEnabled is bool &&
+        data.timerLimitSec is number && data.timerLimitSec >= 0 &&
+        data.elapsedActiveSec is number && data.elapsedActiveSec >= 0 &&
+        data.questionIds is list && data.questionIds.size() >= 1 && data.questionIds.size() <= 150 &&
+        data.answers is map &&
+        data.flaggedIds is list && data.flaggedIds.size() <= 150 &&
+        data.currentIndex is number && data.currentIndex >= 0 &&
+        data.dateKey is string && data.dateKey.size() <= 16 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeAttempt(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'sessionId', 'questionId', 'dateKey', 'examType', 'category',
+          'topic', 'selectedAnswer', 'isCorrect', 'score', 'activeDurationSec',
+          'answeredAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'sessionId', 'questionId', 'dateKey', 'examType', 'category',
+          'topic', 'selectedAnswer', 'isCorrect', 'score', 'activeDurationSec',
+          'answeredAt', 'updatedAt'
+        ]) &&
+        data.userId == uid &&
+        isValidId(data.sessionId) &&
+        isValidId(data.questionId) &&
+        data.dateKey is string && data.dateKey.size() <= 16 &&
+        data.examType in ['SKD', 'SKB'] &&
+        data.category is string && data.category.size() <= 64 &&
+        data.topic is string && data.topic.size() <= 120 &&
+        data.selectedAnswer in ['A', 'B', 'C', 'D', 'E'] &&
+        data.isCorrect is bool &&
+        data.score is number && data.score >= 0 &&
+        data.activeDurationSec is number && data.activeDurationSec >= 0 &&
+        data.answeredAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyPracticeStat(data, uid) {
+      return data.keys().hasAll([
+          'userId', 'dateKey', 'totalAttempts', 'uniqueQuestionIds', 'newQuestionsCount',
+          'repeatCount', 'correctCount', 'wrongCount', 'totalDurationSec',
+          'countedAttemptIds', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId', 'dateKey', 'totalAttempts', 'uniqueQuestionIds', 'newQuestionsCount',
+          'repeatCount', 'correctCount', 'wrongCount', 'totalDurationSec',
+          'countedAttemptIds', 'categoryStats', 'topicStats',
+          'tryOutCount', 'tryOutTotalDurationSec', 'tryOutAttemptsCount', 'tryOutCorrectCount',
+          'updatedAt'
+        ]) &&
+        data.userId == uid &&
+        data.dateKey is string && data.dateKey.size() <= 16 &&
+        data.totalAttempts is number && data.totalAttempts >= 0 &&
+        data.uniqueQuestionIds is list && data.uniqueQuestionIds.size() <= 500 &&
+        data.newQuestionsCount is number && data.newQuestionsCount >= 0 &&
+        data.repeatCount is number && data.repeatCount >= 0 &&
+        data.correctCount is number && data.correctCount >= 0 &&
+        data.wrongCount is number && data.wrongCount >= 0 &&
+        data.totalDurationSec is number && data.totalDurationSec >= 0 &&
+        data.countedAttemptIds is list && data.countedAttemptIds.size() <= 500 &&
+        (!('categoryStats' in data) || data.categoryStats is map) &&
+        (!('topicStats' in data) || data.topicStats is map) &&
+        (!('tryOutCount' in data) || (data.tryOutCount is number && data.tryOutCount >= 0)) &&
+        (!('tryOutTotalDurationSec' in data) || (data.tryOutTotalDurationSec is number && data.tryOutTotalDurationSec >= 0)) &&
+        (!('tryOutAttemptsCount' in data) || (data.tryOutAttemptsCount is number && data.tryOutAttemptsCount >= 0)) &&
+        (!('tryOutCorrectCount' in data) || (data.tryOutCorrectCount is number && data.tryOutCorrectCount >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionNote(data, uid) {
+      return data.keys().hasAll(['userId', 'questionId', 'note', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'questionId', 'note', 'updatedAt']) &&
+        data.userId == uid &&
+        isValidId(data.questionId) &&
+        data.note is string && data.note.size() <= 2000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUserStudyItem(data, uid) {
+      return data.keys().hasAll(['userId', 'judul', 'kategori', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'questionId', 'judul', 'kategori', 'topic', 'catatan', 'status',
+          'errorReason', 'srStage', 'nextReviewDateKey', 'lastReviewedDateKey', 'scheduledDateKey',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.userId == uid &&
+        (!('questionId' in data) || isValidId(data.questionId)) &&
+        data.judul is string && data.judul.size() >= 1 && data.judul.size() <= 180 &&
+        data.kategori is string && data.kategori.size() >= 1 && data.kategori.size() <= 64 &&
+        (!('topic' in data) || (data.topic is string && data.topic.size() <= 120)) &&
+        (!('catatan' in data) || (data.catatan is string && data.catatan.size() <= 1000)) &&
+        data.status is string && data.status.size() <= 40 &&
+        (!('errorReason' in data) || (data.errorReason is string && data.errorReason.size() <= 80)) &&
+        (!('srStage' in data) || (data.srStage is number && data.srStage >= 0 && data.srStage <= 10)) &&
+        (!('nextReviewDateKey' in data) || (data.nextReviewDateKey is string && data.nextReviewDateKey.size() <= 16)) &&
+        (!('lastReviewedDateKey' in data) || (data.lastReviewedDateKey is string && data.lastReviewedDateKey.size() <= 16)) &&
+        (!('scheduledDateKey' in data) || (data.scheduledDateKey is string && data.scheduledDateKey.size() <= 16)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionItemStat(data) {
+      return data.keys().hasAll([
+          'questionId', 'category', 'topic', 'totalAttempts', 'uniqueParticipantsCount',
+          'correctCount', 'wrongCount', 'blankCount', 'totalDurationSec',
+          'optionACount', 'optionBCount', 'optionCCount', 'optionDCount', 'optionECount', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'questionId', 'category', 'topic', 'totalAttempts', 'uniqueParticipantsCount',
+          'correctCount', 'wrongCount', 'blankCount', 'totalDurationSec',
+          'optionACount', 'optionBCount', 'optionCCount', 'optionDCount', 'optionECount', 'updatedAt'
+        ]) &&
+        isValidId(data.questionId) &&
+        data.category is string && data.category.size() <= 64 &&
+        data.topic is string && data.topic.size() <= 120 &&
+        data.totalAttempts is number && data.totalAttempts >= 0 &&
+        data.uniqueParticipantsCount is number && data.uniqueParticipantsCount >= 0 &&
+        data.correctCount is number && data.correctCount >= 0 &&
+        data.wrongCount is number && data.wrongCount >= 0 &&
+        data.blankCount is number && data.blankCount >= 0 &&
+        data.totalDurationSec is number && data.totalDurationSec >= 0 &&
+        data.optionACount is number && data.optionACount >= 0 &&
+        data.optionBCount is number && data.optionBCount >= 0 &&
+        data.optionCCount is number && data.optionCCount >= 0 &&
+        data.optionDCount is number && data.optionDCount >= 0 &&
+        data.optionECount is number && data.optionECount >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPlatformMetric(data) {
+      return data.keys().hasAll(['totalPracticeAttempts', 'totalTryOutSubmissions', 'totalTryOutScoreSum', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'metricId', 'totalPracticeAttempts', 'totalTryOutSubmissions', 'totalTryOutScoreSum',
+          'totalUsersCount', 'activeUsersCount', 'updatedAt'
+        ]) &&
+        (!('metricId' in data) || (data.metricId is string && data.metricId.size() <= 64)) &&
+        data.totalPracticeAttempts is number && data.totalPracticeAttempts >= 0 &&
+        data.totalTryOutSubmissions is number && data.totalTryOutSubmissions >= 0 &&
+        data.totalTryOutScoreSum is number && data.totalTryOutScoreSum >= 0 &&
+        (!('totalUsersCount' in data) || (data.totalUsersCount is number && data.totalUsersCount >= 0)) &&
+        (!('activeUsersCount' in data) || (data.activeUsersCount is number && data.activeUsersCount >= 0)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyPlatformStat(data) {
+      return data.keys().hasAll(['dateKey', 'practiceAttempts', 'tryOutSubmissions', 'updatedAt']) &&
+        data.keys().hasOnly(['dateKey', 'practiceAttempts', 'tryOutSubmissions', 'updatedAt']) &&
+        data.dateKey is string && data.dateKey.size() <= 16 &&
+        data.practiceAttempts is number && data.practiceAttempts >= 0 &&
+        data.tryOutSubmissions is number && data.tryOutSubmissions >= 0 &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /roles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isVerified() && isValidRoleAssignment(incoming()) && (
+        (
+          isBootstrappedSuperAdmin() &&
+          incoming().uid == request.auth.uid &&
+          incoming().role == 'super_admin' &&
+          incoming().status == 'active' &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          isSuperAdmin() &&
+          incoming().uid == uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time
+        ) ||
+        (
+          incoming().uid == request.auth.uid &&
+          uid == request.auth.uid &&
+          incoming().role == 'user' &&
+          incoming().status == 'active' &&
+          incoming().updatedBy == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          ('inviteCodeUsed' in incoming()) &&
+          isValidId(incoming().inviteCodeUsed) &&
+          exists(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)) &&
+          get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.isActive == true &&
+          get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.usedCount < get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.maxUses &&
+          (
+            !('expiresAt' in get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data) ||
+            get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.expiresAt == null ||
+            request.time <= get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.expiresAt
+          ) &&
+          getAfter(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.usedCount ==
+            get(/databases/$(database)/documents/inviteCodes/$(incoming().inviteCodeUsed)).data.usedCount + 1
+        )
+      );
+      allow update: if isValidId(uid) && isValidRoleAssignment(incoming()) && isSuperAdmin() && (
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'displayName', 'updatedAt', 'updatedBy'])
+      );
+      allow delete: if isValidId(uid) && isSuperAdmin() && request.auth.uid != uid;
+    }
+
+    match /inviteCodes/{codeId} {
+      allow get: if isValidId(codeId) && (isSuperAdmin() || isVerified());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(codeId) && isSuperAdmin() && isValidInviteCode(incoming()) &&
+        incoming().code == codeId &&
+        incoming().usedCount == 0 &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(codeId) && isVerified() && isValidInviteCode(incoming()) && (
+        (
+          isSuperAdmin() &&
+          incoming().code == existing().code &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['label', 'maxUses', 'isActive', 'expiresAt', 'updatedAt'])
+        ) ||
+        (
+          existing().isActive == true &&
+          existing().usedCount < existing().maxUses &&
+          (!('expiresAt' in existing()) || existing().expiresAt == null || request.time <= existing().expiresAt) &&
+          incoming().usedCount == existing().usedCount + 1 &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']) &&
+          !exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+          existsAfter(/databases/$(database)/documents/roles/$(request.auth.uid))
+        )
+      );
+      allow delete: if isValidId(codeId) && isSuperAdmin();
+    }
+
+    match /userProfiles/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create: if isValidId(uid) && isOwner(uid) && isActiveUser() &&
+        isValidUserProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidUserProfile(incoming(), uid) && (isOwner(uid) && isActiveUser() || isSuperAdmin()) && (
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nama', 'username', 'fotoUrl', 'targetInstansi', 'jabatan',
+          'tanggalUjian', 'targetSkorTWK', 'targetSkorTIU', 'targetSkorTKP',
+          'targetSoalHarian', 'durasiBelajarMenit', 'onboardingCompleted',
+          'themePreference', 'leaderboardConsent', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /leaderboard/{uid} {
+      allow get: if isValidId(uid) && (isAdminOrSuper() || isOwner(uid) || (isActiveUser() && existing().consentGranted == true));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.consentGranted == true);
+      allow create: if isValidId(uid) && isOwner(uid) && isActiveUser() &&
+        isValidLeaderboardEntry(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidLeaderboardEntry(incoming(), uid) && (isOwner(uid) && isActiveUser() || isSuperAdmin()) && (
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'nama', 'username', 'fotoUrl', 'targetInstansi', 'totalSkorTerbaik',
+          'totalTryOut', 'totalSoalSelesai', 'consentGranted', 'updatedAt'
+        ])
+      );
+      allow delete: if isValidId(uid) && (isOwner(uid) || isSuperAdmin());
+    }
+
+    match /leaderboardPackages/{entryId} {
+      allow get: if isValidId(entryId) && (isAdminOrSuper() || (isActiveUser() && (existing().uid == request.auth.uid || existing().consentGranted == true)));
+      allow list: if isAdminOrSuper() || (isActiveUser() && (resource.data.consentGranted == true || resource.data.uid == request.auth.uid));
+      allow create: if isValidId(entryId) && isOwner(incoming().uid) && isActiveUser() &&
+        isValidPackageLeaderboardEntry(incoming(), request.auth.uid) &&
+        incoming().entryId == entryId &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(entryId) && isValidPackageLeaderboardEntry(incoming(), incoming().uid) && (isOwner(existing().uid) && isActiveUser() || isSuperAdmin()) &&
+        incoming().entryId == existing().entryId &&
+        incoming().packageId == existing().packageId &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'packageJudul', 'username', 'targetInstansi', 'bestScore',
+          'bestDurationSec', 'attemptsCount', 'consentGranted', 'updatedAt'
+        ]);
+      allow delete: if isValidId(entryId) && (isOwner(existing().uid) || isSuperAdmin());
+    }
+
+    match /materiCategories/{categoryId} {
+      allow get: if isValidId(categoryId) && isActiveUser();
+      allow list: if isActiveUser();
+      allow create: if isValidId(categoryId) && isAdminOrSuper() &&
+        isValidMateriCategory(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId) && isValidMateriCategory(incoming()) && isAdminOrSuper() &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['examType', 'kategori', 'nama', 'submateri', 'deskripsi', 'urutan', 'isActive', 'updatedAt']);
+      allow delete: if isValidId(categoryId) && isAdminOrSuper();
+    }
+
+    match /questions/{questionId} {
+      allow get: if isValidId(questionId) && (isAdminOrSuper() || (isActiveUser() && existing().status == 'published'));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.status == 'published');
+      allow create: if isValidId(questionId) && isAdminOrSuper() &&
+        isValidPublicQuestion(incoming()) &&
+        incoming().questionId == questionId &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) && isValidPublicQuestion(incoming()) && isAdminOrSuper() &&
+        incoming().questionId == existing().questionId &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'examType', 'category', 'topic', 'subtopic', 'difficulty',
+          'questionText', 'questionImage', 'optionA', 'optionB', 'optionC',
+          'optionD', 'optionE', 'source', 'usageType', 'status',
+          'searchTokens', 'randomBucket', 'updatedAt'
+        ]);
+      allow delete: if isValidId(questionId) && isAdminOrSuper();
+    }
+
+    match /questionSecrets/{questionId} {
+      allow get: if isValidId(questionId) && isAdminOrSuper();
+      allow list: if isAdminOrSuper();
+      allow create: if isValidId(questionId) && isAdminOrSuper() &&
+        isValidQuestionSecret(incoming()) &&
+        incoming().questionId == questionId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) && isValidQuestionSecret(incoming()) && isAdminOrSuper() &&
+        incoming().questionId == existing().questionId &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'examType', 'category', 'correctAnswer', 'scoreA', 'scoreB',
+          'scoreC', 'scoreD', 'scoreE', 'explanation', 'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if isValidId(questionId) && isAdminOrSuper();
+    }
+
+    match /questionItemStats/{questionId} {
+      allow get: if isValidId(questionId) && isAdminOrSuper();
+      allow list: if isAdminOrSuper();
+      allow create: if isValidId(questionId) && isActiveUser() &&
+        isValidQuestionItemStat(incoming()) &&
+        incoming().questionId == questionId &&
+        incoming().totalAttempts <= 1 &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) && isValidQuestionItemStat(incoming()) && (
+        isAdminOrSuper() ||
+        (
+          isActiveUser() &&
+          incoming().questionId == existing().questionId &&
+          incoming().totalAttempts >= existing().totalAttempts &&
+          incoming().totalAttempts <= existing().totalAttempts + 1 &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'questionId', 'category', 'topic', 'totalAttempts', 'uniqueParticipantsCount',
+            'correctCount', 'wrongCount', 'blankCount', 'totalDurationSec',
+            'optionACount', 'optionBCount', 'optionCCount', 'optionDCount', 'optionECount', 'updatedAt'
+          ])
+        )
+      );
+      allow delete: if isValidId(questionId) && isAdminOrSuper();
+    }
+
+    match /platformMetrics/{metricId} {
+      allow get: if isValidId(metricId) && isAdminOrSuper();
+      allow list: if isAdminOrSuper();
+      allow create: if isValidId(metricId) && isActiveUser() &&
+        isValidPlatformMetric(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(metricId) && isValidPlatformMetric(incoming()) && isActiveUser() &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'metricId', 'totalPracticeAttempts', 'totalTryOutSubmissions', 'totalTryOutScoreSum',
+          'totalUsersCount', 'activeUsersCount', 'updatedAt'
+        ]);
+      allow delete: if isValidId(metricId) && isSuperAdmin();
+    }
+
+    match /dailyPlatformStats/{dateKey} {
+      allow get: if isValidId(dateKey) && isAdminOrSuper();
+      allow list: if isAdminOrSuper();
+      allow create: if isValidId(dateKey) && isActiveUser() &&
+        isValidDailyPlatformStat(incoming()) &&
+        incoming().dateKey == dateKey &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(dateKey) && isValidDailyPlatformStat(incoming()) && isActiveUser() &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'dateKey', 'practiceAttempts', 'tryOutSubmissions', 'updatedAt'
+        ]);
+      allow delete: if isValidId(dateKey) && isSuperAdmin();
+    }
+
+    match /tryOutPackages/{packageId} {
+      allow get: if isValidId(packageId) && (isAdminOrSuper() || (isActiveUser() && existing().isPublished == true));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.isPublished == true);
+      allow create: if isValidId(packageId) && isAdminOrSuper() &&
+        isValidTryOutPackage(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(packageId) && isValidTryOutPackage(incoming()) && isAdminOrSuper() &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'judul', 'deskripsi', 'examType', 'packageMode', 'questionIds',
+          'composition', 'durasiMenit', 'jumlahSoal', 'jadwalMulai',
+          'jadwalSelesai', 'maxAttempts', 'shuffleQuestions', 'showExplanation',
+          'enableLeaderboard', 'isPublished', 'updatedAt'
+        ]);
+      allow delete: if isValidId(packageId) && isAdminOrSuper();
+    }
+
+    match /tryOutAttempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (isAdminOrSuper() || (isActiveUser() && existing().userId == request.auth.uid));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(attemptId) && isActiveUser() &&
+        isValidTryOutAttempt(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'in_progress' &&
+        exists(/databases/$(database)/documents/tryOutPackages/$(incoming().packageId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(attemptId) && isValidTryOutAttempt(incoming()) && (
+        isAdminOrSuper() ||
+        (
+          isActiveUser() &&
+          existing().userId == request.auth.uid &&
+          existing().status == 'in_progress' &&
+          incoming().userId == existing().userId &&
+          incoming().packageId == existing().packageId &&
+          incoming().startedAtMs == existing().startedAtMs &&
+          incoming().serverDeadlineMs == existing().serverDeadlineMs &&
+          incoming().questionIds == existing().questionIds &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'flaggedIds', 'currentIndex', 'status', 'resultId', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(attemptId) && isAdminOrSuper();
+    }
+
+    match /tryOutResults/{resultId} {
+      allow get: if isValidId(resultId) && (isAdminOrSuper() || (isActiveUser() && existing().userId == request.auth.uid));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(resultId) && isActiveUser() &&
+        isValidTryOutResult(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        exists(/databases/$(database)/documents/tryOutPackages/$(incoming().packageId)) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidId(resultId) && isValidTryOutResult(incoming()) && isAdminOrSuper() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(resultId) && isAdminOrSuper();
+    }
+
+    match /questionReports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdminOrSuper() || (isActiveUser() && existing().reporterUid == request.auth.uid));
+      allow list: if isAdminOrSuper() || (isActiveUser() && resource.data.reporterUid == request.auth.uid);
+      allow create: if isValidId(reportId) && isActiveUser() &&
+        isValidQuestionReport(incoming()) &&
+        incoming().reporterUid == request.auth.uid &&
+        incoming().status == 'open' &&
+        exists(/databases/$(database)/documents/questions/$(incoming().questionId)) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId) && isValidQuestionReport(incoming()) && isAdminOrSuper() &&
+        existing().status != 'resolved' &&
+        incoming().questionId == existing().questionId &&
+        incoming().reporterUid == existing().reporterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'catatanAdmin', 'updatedAt']);
+      allow delete: if isValidId(reportId) && isAdminOrSuper();
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && isActiveUser();
+      allow list: if isAdminOrSuper();
+      allow create: if isValidId(settingId) && isAdminOrSuper() &&
+        isValidPlatformSettings(incoming()) &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isValidPlatformSettings(incoming()) && isAdminOrSuper() &&
+        incoming().updatedBy == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'namaPlatform', 'tahunSeleksi', 'passingGradeTWK', 'passingGradeTIU',
+          'passingGradeTKP', 'registrasiWajibKodeUndangan', 'pengumuman',
+          'updatedBy', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{uid}/practiceSessions/{sessionId} {
+      allow get: if isValidId(uid) && isValidId(sessionId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(sessionId) && isOwner(uid) && isActiveUser() &&
+        isValidPracticeSession(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(sessionId) && isValidPracticeSession(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'elapsedActiveSec', 'answers', 'flaggedIds', 'currentIndex', 'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(sessionId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/practiceAttempts/{attemptId} {
+      allow get: if isValidId(uid) && isValidId(attemptId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(attemptId) && isOwner(uid) && isActiveUser() &&
+        isValidPracticeAttempt(incoming(), uid) &&
+        incoming().answeredAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(attemptId) && isValidPracticeAttempt(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().sessionId == existing().sessionId &&
+        incoming().questionId == existing().questionId &&
+        incoming().answeredAt == existing().answeredAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['selectedAnswer', 'isCorrect', 'score', 'activeDurationSec', 'updatedAt']);
+      allow delete: if isValidId(uid) && isValidId(attemptId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/dailyStats/{dateKey} {
+      allow get: if isValidId(uid) && isValidId(dateKey) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(dateKey) && isOwner(uid) && isActiveUser() &&
+        isValidDailyPracticeStat(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(dateKey) && isValidDailyPracticeStat(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().dateKey == existing().dateKey &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'totalAttempts', 'uniqueQuestionIds', 'newQuestionsCount',
+          'repeatCount', 'correctCount', 'wrongCount', 'totalDurationSec',
+          'countedAttemptIds', 'categoryStats', 'topicStats',
+          'tryOutCount', 'tryOutTotalDurationSec', 'tryOutAttemptsCount', 'tryOutCorrectCount',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(dateKey) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/questionNotes/{questionId} {
+      allow get: if isValidId(uid) && isValidId(questionId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(questionId) && isOwner(uid) && isActiveUser() &&
+        isValidQuestionNote(incoming(), uid) &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(questionId) && isValidQuestionNote(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().questionId == existing().questionId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['note', 'updatedAt']);
+      allow delete: if isValidId(uid) && isValidId(questionId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/mistakes/{itemId} {
+      allow get: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser() &&
+        isValidUserStudyItem(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(itemId) && isValidUserStudyItem(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'judul', 'kategori', 'topic', 'catatan', 'status',
+          'errorReason', 'srStage', 'nextReviewDateKey', 'lastReviewedDateKey', 'scheduledDateKey',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/bookmarks/{itemId} {
+      allow get: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser() &&
+        isValidUserStudyItem(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(itemId) && isValidUserStudyItem(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'judul', 'kategori', 'topic', 'catatan', 'status',
+          'errorReason', 'srStage', 'nextReviewDateKey', 'lastReviewedDateKey', 'scheduledDateKey',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/studyPlans/{itemId} {
+      allow get: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser() &&
+        isValidUserStudyItem(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(itemId) && isValidUserStudyItem(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'judul', 'kategori', 'topic', 'catatan', 'status',
+          'errorReason', 'srStage', 'nextReviewDateKey', 'lastReviewedDateKey', 'scheduledDateKey',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+    }
+
+    match /users/{uid}/practiceHistory/{itemId} {
+      allow get: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+      allow list: if isValidId(uid) && isOwner(uid) && isActiveUser() && resource.data.userId == request.auth.uid;
+      allow create: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser() &&
+        isValidUserStudyItem(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(uid) && isValidId(itemId) && isValidUserStudyItem(incoming(), uid) && isOwner(uid) && isActiveUser() &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'judul', 'kategori', 'topic', 'catatan', 'status',
+          'errorReason', 'srStage', 'nextReviewDateKey', 'lastReviewedDateKey', 'scheduledDateKey',
+          'updatedAt'
+        ]);
+      allow delete: if isValidId(uid) && isValidId(itemId) && isOwner(uid) && isActiveUser();
+    }
+  }
+}

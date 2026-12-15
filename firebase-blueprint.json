@@ -1,0 +1,504 @@
+{
+  "entities": {
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Menyimpan peran dan status akses pengguna berdasarkan UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "user"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "inviteCodeUsed": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "displayName", "role", "status", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Data profil pribadi, target ujian, dan preferensi belajar pengguna yang terisolasi per UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-zA-Z0-9_.]+$" },
+        "fotoUrl": { "type": "string", "maxLength": 500 },
+        "targetInstansi": { "type": "string", "maxLength": 120 },
+        "jabatan": { "type": "string", "maxLength": 120 },
+        "tanggalUjian": { "type": "string", "maxLength": 20 },
+        "targetSkorTWK": { "type": "number" },
+        "targetSkorTIU": { "type": "number" },
+        "targetSkorTKP": { "type": "number" },
+        "targetSoalHarian": { "type": "number" },
+        "durasiBelajarMenit": { "type": "number" },
+        "onboardingCompleted": { "type": "boolean" },
+        "themePreference": { "type": "string", "enum": ["light", "dark", "system"] },
+        "leaderboardConsent": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "email", "nama", "username", "fotoUrl", "targetInstansi", "jabatan",
+        "tanggalUjian", "targetSkorTWK", "targetSkorTIU", "targetSkorTKP",
+        "targetSoalHarian", "durasiBelajarMenit", "onboardingCompleted",
+        "themePreference", "createdAt", "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Ringkasan capaian belajar non-PII untuk papan peringkat.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "nama": { "type": "string", "maxLength": 100 },
+        "username": { "type": "string", "maxLength": 32 },
+        "fotoUrl": { "type": "string", "maxLength": 500 },
+        "targetInstansi": { "type": "string", "maxLength": 120 },
+        "totalSkorTerbaik": { "type": "number" },
+        "totalTryOut": { "type": "number" },
+        "totalSoalSelesai": { "type": "number" },
+        "consentGranted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "nama", "username", "fotoUrl", "targetInstansi", "totalSkorTerbaik", "totalTryOut", "totalSoalSelesai", "updatedAt"]
+    },
+    "PackageLeaderboardEntry": {
+      "title": "PackageLeaderboardEntry",
+      "description": "Peringkat Try Out per paket berbasis username dan persetujuan pengguna.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "maxLength": 128 },
+        "packageId": { "type": "string", "maxLength": 128 },
+        "packageJudul": { "type": "string", "maxLength": 150 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 32 },
+        "targetInstansi": { "type": "string", "maxLength": 120 },
+        "bestScore": { "type": "number" },
+        "bestDurationSec": { "type": "number" },
+        "attemptsCount": { "type": "number" },
+        "consentGranted": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "packageId", "packageJudul", "uid", "username", "targetInstansi", "bestScore", "bestDurationSec", "attemptsCount", "consentGranted", "updatedAt"]
+    },
+    "InviteCode": {
+      "title": "InviteCode",
+      "description": "Kode undangan registrasi pengguna yang dikelola oleh Super Admin.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 32, "pattern": "^[A-Z0-9_-]+$" },
+        "label": { "type": "string", "maxLength": 100 },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "label", "maxUses", "usedCount", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "MateriCategory": {
+      "title": "MateriCategory",
+      "description": "Kategori, materi, dan submateri untuk SKD dan SKB.",
+      "type": "object",
+      "properties": {
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "kategori": { "type": "string", "maxLength": 64 },
+        "nama": { "type": "string", "maxLength": 120 },
+        "submateri": { "type": "array" },
+        "deskripsi": { "type": "string", "maxLength": 400 },
+        "urutan": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["examType", "kategori", "nama", "submateri", "deskripsi", "urutan", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "PublicQuestion": {
+      "title": "PublicQuestion",
+      "description": "Data soal publik tanpa kunci jawaban, bobot skor, dan pembahasan.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "subtopic": { "type": "string", "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["mudah", "sedang", "sulit"] },
+        "questionText": { "type": "string", "maxLength": 5000 },
+        "questionImage": { "type": "string", "maxLength": 500 },
+        "optionA": { "type": "string", "maxLength": 1000 },
+        "optionB": { "type": "string", "maxLength": 1000 },
+        "optionC": { "type": "string", "maxLength": 1000 },
+        "optionD": { "type": "string", "maxLength": 1000 },
+        "optionE": { "type": "string", "maxLength": 1000 },
+        "source": { "type": "string", "maxLength": 150 },
+        "usageType": { "type": "string", "enum": ["practice_only", "tryout_only", "both"] },
+        "status": { "type": "string", "enum": ["draft", "published", "archived"] },
+        "searchTokens": { "type": "array" },
+        "randomBucket": { "type": "number" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "questionId", "examType", "category", "topic", "subtopic", "difficulty",
+        "questionText", "questionImage", "optionA", "optionB", "optionC", "optionD", "optionE",
+        "source", "usageType", "status", "searchTokens", "randomBucket",
+        "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "QuestionSecret": {
+      "title": "QuestionSecret",
+      "description": "Kunci jawaban, bobot opsi, dan pembahasan soal yang hanya dapat diakses Admin/Super Admin.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 128 },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "correctAnswer": { "type": "string", "enum": ["A", "B", "C", "D", "E"] },
+        "scoreA": { "type": "number" },
+        "scoreB": { "type": "number" },
+        "scoreC": { "type": "number" },
+        "scoreD": { "type": "number" },
+        "scoreE": { "type": "number" },
+        "explanation": { "type": "string", "maxLength": 5000 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "examType", "category", "correctAnswer", "scoreA", "scoreB", "scoreC", "scoreD", "scoreE", "explanation", "updatedBy", "updatedAt"]
+    },
+    "TryOutPackage": {
+      "title": "TryOutPackage",
+      "description": "Konfigurasi paket Try Out CAT (fixed atau random package).",
+      "type": "object",
+      "properties": {
+        "judul": { "type": "string", "maxLength": 150 },
+        "deskripsi": { "type": "string", "maxLength": 600 },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "packageMode": { "type": "string", "enum": ["fixed", "random"] },
+        "questionIds": { "type": "array" },
+        "composition": { "type": "array" },
+        "durasiMenit": { "type": "number" },
+        "jumlahSoal": { "type": "number" },
+        "jadwalMulai": { "type": "string", "maxLength": 40 },
+        "jadwalSelesai": { "type": "string", "maxLength": 40 },
+        "maxAttempts": { "type": "number" },
+        "shuffleQuestions": { "type": "boolean" },
+        "showExplanation": { "type": "boolean" },
+        "enableLeaderboard": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "judul", "deskripsi", "examType", "packageMode", "questionIds", "composition",
+        "durasiMenit", "jumlahSoal", "jadwalMulai", "jadwalSelesai", "maxAttempts",
+        "shuffleQuestions", "showExplanation", "enableLeaderboard", "isPublished",
+        "createdBy", "createdAt", "updatedAt"
+      ]
+    },
+    "TryOutAttempt": {
+      "title": "TryOutAttempt",
+      "description": "Sesi pengerjaan CAT Try Out aktif/selesai milik pengguna.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "packageId": { "type": "string", "maxLength": 128 },
+        "packageJudul": { "type": "string", "maxLength": 150 },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "status": { "type": "string", "enum": ["in_progress", "submitted"] },
+        "durasiMenit": { "type": "number" },
+        "startedAtMs": { "type": "number" },
+        "serverDeadlineMs": { "type": "number" },
+        "questionIds": { "type": "array" },
+        "answers": { "type": "object" },
+        "flaggedIds": { "type": "array" },
+        "currentIndex": { "type": "number" },
+        "showExplanation": { "type": "boolean" },
+        "enableLeaderboard": { "type": "boolean" },
+        "resultId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "packageId", "packageJudul", "examType", "status", "durasiMenit",
+        "startedAtMs", "serverDeadlineMs", "questionIds", "answers", "flaggedIds",
+        "currentIndex", "showExplanation", "enableLeaderboard", "createdAt", "updatedAt"
+      ]
+    },
+    "TryOutResult": {
+      "title": "TryOutResult",
+      "description": "Hasil pengerjaan Try Out permanen per pengguna.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "attemptId": { "type": "string", "maxLength": 128 },
+        "packageId": { "type": "string", "maxLength": 128 },
+        "packageJudul": { "type": "string", "maxLength": 150 },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "skorTWK": { "type": "number" },
+        "skorTIU": { "type": "number" },
+        "skorTKP": { "type": "number" },
+        "skorSKB": { "type": "number" },
+        "totalSkor": { "type": "number" },
+        "lulusPassingGrade": { "type": "boolean" },
+        "durasiDetik": { "type": "number" },
+        "totalSoal": { "type": "number" },
+        "totalBenar": { "type": "number" },
+        "totalSalah": { "type": "number" },
+        "totalKosong": { "type": "number" },
+        "categoryBreakdown": { "type": "array" },
+        "wrongQuestionIds": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "userName", "attemptId", "packageId", "packageJudul", "examType",
+        "skorTWK", "skorTIU", "skorTKP", "skorSKB", "totalSkor", "lulusPassingGrade",
+        "durasiDetik", "totalSoal", "totalBenar", "totalSalah", "totalKosong",
+        "categoryBreakdown", "wrongQuestionIds", "createdAt"
+      ]
+    },
+    "QuestionReport": {
+      "title": "QuestionReport",
+      "description": "Laporan kesalahan soal oleh pengguna.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 128 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "alasan": { "type": "string", "maxLength": 120 },
+        "detail": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "reviewed", "resolved"] },
+        "catatanAdmin": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "reporterUid", "alasan", "detail", "status", "createdAt", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Pengaturan global platform Road to CPNS.",
+      "type": "object",
+      "properties": {
+        "namaPlatform": { "type": "string", "maxLength": 100 },
+        "tahunSeleksi": { "type": "number" },
+        "passingGradeTWK": { "type": "number" },
+        "passingGradeTIU": { "type": "number" },
+        "passingGradeTKP": { "type": "number" },
+        "registrasiWajibKodeUndangan": { "type": "boolean" },
+        "pengumuman": { "type": "string", "maxLength": 500 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "namaPlatform", "tahunSeleksi", "passingGradeTWK", "passingGradeTIU",
+        "passingGradeTKP", "registrasiWajibKodeUndangan", "pengumuman",
+        "updatedBy", "updatedAt"
+      ]
+    },
+    "PracticeSession": {
+      "title": "PracticeSession",
+      "description": "Sesi Latihan Harian pribadi pengguna dengan dukungan pause/resume.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 180 },
+        "mode": { "type": "string", "enum": ["custom", "daily_recommended", "tryout_wrong_retry"] },
+        "explanationMode": { "type": "string", "enum": ["immediate", "end"] },
+        "sourceFilter": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["in_progress", "paused", "completed"] },
+        "timerEnabled": { "type": "boolean" },
+        "timerLimitSec": { "type": "number" },
+        "elapsedActiveSec": { "type": "number" },
+        "questionIds": { "type": "array" },
+        "answers": { "type": "object" },
+        "flaggedIds": { "type": "array" },
+        "currentIndex": { "type": "number" },
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "title", "mode", "explanationMode", "sourceFilter", "status",
+        "timerEnabled", "timerLimitSec", "elapsedActiveSec", "questionIds", "answers",
+        "flaggedIds", "currentIndex", "dateKey", "createdAt", "updatedAt"
+      ]
+    },
+    "PracticeAttempt": {
+      "title": "PracticeAttempt",
+      "description": "Catatan jawaban per soal pada Latihan Harian dengan ID deterministik anti duplikasi.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "examType": { "type": "string", "enum": ["SKD", "SKB"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "selectedAnswer": { "type": "string", "enum": ["A", "B", "C", "D", "E"] },
+        "isCorrect": { "type": "boolean" },
+        "score": { "type": "number" },
+        "activeDurationSec": { "type": "number" },
+        "answeredAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "sessionId", "questionId", "dateKey", "examType", "category",
+        "topic", "selectedAnswer", "isCorrect", "score", "activeDurationSec",
+        "answeredAt", "updatedAt"
+      ]
+    },
+    "DailyPracticeStat": {
+      "title": "DailyPracticeStat",
+      "description": "Agregasi statistik harian Latihan Harian per tanggal Asia/Jakarta.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "totalAttempts": { "type": "number" },
+        "uniqueQuestionIds": { "type": "array" },
+        "newQuestionsCount": { "type": "number" },
+        "repeatCount": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "wrongCount": { "type": "number" },
+        "totalDurationSec": { "type": "number" },
+        "countedAttemptIds": { "type": "array" },
+        "categoryStats": { "type": "object" },
+        "topicStats": { "type": "object" },
+        "tryOutCount": { "type": "number" },
+        "tryOutTotalDurationSec": { "type": "number" },
+        "tryOutAttemptsCount": { "type": "number" },
+        "tryOutCorrectCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "dateKey", "totalAttempts", "uniqueQuestionIds", "newQuestionsCount",
+        "repeatCount", "correctCount", "wrongCount", "totalDurationSec",
+        "countedAttemptIds", "updatedAt"
+      ]
+    },
+    "QuestionNote": {
+      "title": "QuestionNote",
+      "description": "Catatan belajar pribadi pengguna pada soal tertentu.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "note": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "questionId", "note", "updatedAt"]
+    },
+    "UserStudyItem": {
+      "title": "UserStudyItem",
+      "description": "Data belajar pribadi pengguna (bank kesalahan, bookmark, study planner, riwayat).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "questionId": { "type": "string", "maxLength": 128 },
+        "judul": { "type": "string", "maxLength": 180 },
+        "kategori": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "catatan": { "type": "string", "maxLength": 1000 },
+        "status": { "type": "string", "maxLength": 40 },
+        "errorReason": { "type": "string", "maxLength": 80 },
+        "srStage": { "type": "number" },
+        "nextReviewDateKey": { "type": "string", "maxLength": 16 },
+        "lastReviewedDateKey": { "type": "string", "maxLength": 16 },
+        "scheduledDateKey": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "judul", "kategori", "status", "createdAt", "updatedAt"]
+    },
+    "QuestionItemStat": {
+      "title": "QuestionItemStat",
+      "description": "Agregasi analisis butir soal (tingkat kesukaran, distribusi jawaban, waktu rata-rata).",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "maxLength": 128 },
+        "category": { "type": "string", "maxLength": 64 },
+        "topic": { "type": "string", "maxLength": 120 },
+        "totalAttempts": { "type": "number" },
+        "uniqueParticipantsCount": { "type": "number" },
+        "correctCount": { "type": "number" },
+        "wrongCount": { "type": "number" },
+        "blankCount": { "type": "number" },
+        "totalDurationSec": { "type": "number" },
+        "optionACount": { "type": "number" },
+        "optionBCount": { "type": "number" },
+        "optionCCount": { "type": "number" },
+        "optionDCount": { "type": "number" },
+        "optionECount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "questionId", "category", "topic", "totalAttempts", "uniqueParticipantsCount",
+        "correctCount", "wrongCount", "blankCount", "totalDurationSec",
+        "optionACount", "optionBCount", "optionCCount", "optionDCount", "optionECount", "updatedAt"
+      ]
+    },
+    "PlatformMetric": {
+      "title": "PlatformMetric",
+      "description": "Counter agregasi efisien untuk metrik utama Dashboard Admin.",
+      "type": "object",
+      "properties": {
+        "metricId": { "type": "string", "maxLength": 64 },
+        "totalPracticeAttempts": { "type": "number" },
+        "totalTryOutSubmissions": { "type": "number" },
+        "totalTryOutScoreSum": { "type": "number" },
+        "totalUsersCount": { "type": "number" },
+        "activeUsersCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["totalPracticeAttempts", "totalTryOutSubmissions", "totalTryOutScoreSum", "updatedAt"]
+    },
+    "DailyPlatformStat": {
+      "title": "DailyPlatformStat",
+      "description": "Agregasi aktivitas harian platform (WIB) untuk grafik Dashboard Admin.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "practiceAttempts": { "type": "number" },
+        "tryOutSubmissions": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "practiceAttempts", "tryOutSubmissions", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/roles/{uid}": { "schema": { "$ref": "#/entities/RoleAssignment" }, "description": "Peran dan status pengguna." },
+    "/userProfiles/{uid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Profil dan target belajar pribadi pengguna." },
+    "/leaderboard/{uid}": { "schema": { "$ref": "#/entities/LeaderboardEntry" }, "description": "Ringkasan non-PII untuk papan peringkat." },
+    "/leaderboardPackages/{entryId}": { "schema": { "$ref": "#/entities/PackageLeaderboardEntry" }, "description": "Papan peringkat per paket Try Out berbasis username dan izin peserta." },
+    "/inviteCodes/{codeId}": { "schema": { "$ref": "#/entities/InviteCode" }, "description": "Kode undangan registrasi." },
+    "/materiCategories/{categoryId}": { "schema": { "$ref": "#/entities/MateriCategory" }, "description": "Kategori, materi, dan submateri SKD/SKB." },
+    "/questions/{questionId}": { "schema": { "$ref": "#/entities/PublicQuestion" }, "description": "Bank soal publik tanpa kunci jawaban." },
+    "/questionSecrets/{questionId}": { "schema": { "$ref": "#/entities/QuestionSecret" }, "description": "Kunci, bobot, dan pembahasan khusus Admin/Super Admin." },
+    "/questionItemStats/{questionId}": { "schema": { "$ref": "#/entities/QuestionItemStat" }, "description": "Statistik analisis butir soal untuk Admin." },
+    "/platformMetrics/{metricId}": { "schema": { "$ref": "#/entities/PlatformMetric" }, "description": "Counter ringkasan platform untuk Admin." },
+    "/dailyPlatformStats/{dateKey}": { "schema": { "$ref": "#/entities/DailyPlatformStat" }, "description": "Aktivitas harian platform untuk grafik Admin." },
+    "/tryOutPackages/{packageId}": { "schema": { "$ref": "#/entities/TryOutPackage" }, "description": "Konfigurasi paket Try Out CAT." },
+    "/tryOutAttempts/{attemptId}": { "schema": { "$ref": "#/entities/TryOutAttempt" }, "description": "Sesi pengerjaan CAT Try Out per pengguna." },
+    "/tryOutResults/{resultId}": { "schema": { "$ref": "#/entities/TryOutResult" }, "description": "Riwayat hasil Try Out permanen." },
+    "/questionReports/{reportId}": { "schema": { "$ref": "#/entities/QuestionReport" }, "description": "Laporan koreksi soal dari pengguna." },
+    "/appSettings/{settingId}": { "schema": { "$ref": "#/entities/PlatformSettings" }, "description": "Pengaturan global platform." },
+    "/users/{uid}/practiceSessions/{sessionId}": { "schema": { "$ref": "#/entities/PracticeSession" }, "description": "Sesi Latihan Harian per pengguna." },
+    "/users/{uid}/practiceAttempts/{attemptId}": { "schema": { "$ref": "#/entities/PracticeAttempt" }, "description": "Log jawaban per soal Latihan Harian." },
+    "/users/{uid}/dailyStats/{dateKey}": { "schema": { "$ref": "#/entities/DailyPracticeStat" }, "description": "Statistik harian Latihan Harian zona WIB." },
+    "/users/{uid}/questionNotes/{questionId}": { "schema": { "$ref": "#/entities/QuestionNote" }, "description": "Catatan pribadi per soal." },
+    "/users/{uid}/mistakes/{itemId}": { "schema": { "$ref": "#/entities/UserStudyItem" }, "description": "Bank kesalahan pribadi pengguna." },
+    "/users/{uid}/bookmarks/{itemId}": { "schema": { "$ref": "#/entities/UserStudyItem" }, "description": "Bookmark soal pribadi pengguna." },
+    "/users/{uid}/studyPlans/{itemId}": { "schema": { "$ref": "#/entities/UserStudyItem" }, "description": "Rencana belajar pribadi pengguna." },
+    "/users/{uid}/practiceHistory/{itemId}": { "schema": { "$ref": "#/entities/UserStudyItem" }, "description": "Riwayat sesi latihan harian pengguna." }
+  }
+}

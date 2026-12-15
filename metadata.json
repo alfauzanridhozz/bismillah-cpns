@@ -1,0 +1,6 @@
+{
+  "name": "Road to CPNS",
+  "description": "Platform belajar CPNS multi-user berbahasa Indonesia dengan zona waktu Asia/Jakarta (WIB), Bank Soal, Latihan Harian, dan simulasi Try Out CAT.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
